@@ -5,7 +5,8 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass
 import math
-from typing import Optional
+import time
+from typing import Callable, Optional
 
 from axisguard.config import BaselineConfig, ThresholdConfig
 from axisguard.security import clamp_int
@@ -42,6 +43,9 @@ class PostureEvaluation:
     is_bad_posture: bool
     primary_issue: str
     active_issues: tuple[str, ...]
+    shoulder_sustained: bool = False
+    shoulder_dampened: bool = False
+    writing_mode: bool = False
 
 
 class MovingAverageFilter:
@@ -95,6 +99,71 @@ class MetricSmoother:
             self.nose_shoulder = MovingAverageFilter(size)
             self.face_scale = MovingAverageFilter(size)
             self.shoulder_tilt = MovingAverageFilter(size)
+
+
+class ShoulderStabilityTracker:
+    """Requires continuous, non-oscillating shoulder asymmetry across a rolling time window.
+
+    Prevents transient arm raises, handwriting strokes, and mouse movements from triggering
+    false-positive uneven shoulder alerts.
+    """
+
+    def __init__(
+        self,
+        clock: Callable[[], float] | None = None,
+        min_samples: int = 6,
+        max_step_jitter: float = 0.015,
+    ) -> None:
+        self._clock = clock or time.monotonic
+        self._min_samples = max(3, int(min_samples))
+        self._max_step_jitter = max(0.004, float(max_step_jitter))
+        self._samples: deque[tuple[float, float]] = deque(maxlen=180)
+
+    def reset(self) -> None:
+        self._samples.clear()
+
+    def observe(
+        self,
+        signed_shoulder_delta: Optional[float],
+        threshold: float,
+        hold_window_sec: float = 2.5,
+        motion_dampening: bool = True,
+    ) -> tuple[bool, bool]:
+        """Record a sample and return ``(is_sustained, is_dampened_by_motion)``."""
+        now = self._clock()
+        window_sec = max(1.0, float(hold_window_sec))
+        cutoff = now - window_sec
+
+        while self._samples and self._samples[0][0] < cutoff:
+            self._samples.popleft()
+
+        if signed_shoulder_delta is None or not math.isfinite(signed_shoulder_delta):
+            self._samples.clear()
+            return False, False
+
+        self._samples.append((now, float(signed_shoulder_delta)))
+        if len(self._samples) < self._min_samples:
+            return False, False
+
+        span = self._samples[-1][0] - self._samples[0][0]
+        if span < (window_sec * 0.75):
+            return False, False
+
+        vals = [v for _, v in self._samples]
+        # Require all samples in the window to exceed threshold on the same side
+        signs_pos = all(v > threshold for v in vals)
+        signs_neg = all(v < -threshold for v in vals)
+        if not (signs_pos or signs_neg):
+            return False, False
+
+        if motion_dampening and len(vals) >= 4:
+            step_deltas = [abs(vals[i] - vals[i - 1]) for i in range(1, len(vals))]
+            mean_step = sum(step_deltas) / len(step_deltas)
+            spread = max(vals) - min(vals)
+            if mean_step > self._max_step_jitter or spread > max(0.08, threshold * 0.75):
+                return False, True
+
+        return True, False
 
 
 def compute_head_roll_deg(landmarks: PostureLandmarks) -> float:
@@ -237,6 +306,7 @@ def evaluate_posture(
     baseline: BaselineConfig,
     thresholds: ThresholdConfig,
     smoother: Optional[MetricSmoother] = None,
+    shoulder_tracker: Optional[ShoulderStabilityTracker] = None,
 ) -> PostureEvaluation:
     """Evaluate smoothed posture geometry against personal baseline and user thresholds."""
     raw_roll = compute_head_roll_deg(landmarks)
@@ -264,20 +334,51 @@ def evaluate_posture(
         nose_shoulder_override=ns_ratio,
         face_scale_override=face_scale,
     )
-    shoulder_delta = abs(shoulder_tilt - baseline.shoulder_tilt_ratio) if shoulder_tilt is not None else 0.0
+    signed_shoulder_delta = (
+        (shoulder_tilt - baseline.shoulder_tilt_ratio) if shoulder_tilt is not None else None
+    )
+    shoulder_delta = abs(signed_shoulder_delta) if signed_shoulder_delta is not None else 0.0
+
+    writing_mode = bool(thresholds.writing_mode)
+    effective_slouch_limit = thresholds.slouch_sensitivity + (
+        thresholds.writing_mode_slouch_relax if writing_mode else 0.0
+    )
 
     issues: list[tuple[float, str]] = []
     if abs(roll_delta) > thresholds.head_tilt_deg:
         label = "Head Tilted Left" if roll_delta < 0 else "Head Tilted Right"
         issues.append((abs(roll_delta) / max(thresholds.head_tilt_deg, 1.0), label))
 
-    if slouch.slouch_score > thresholds.slouch_sensitivity:
+    if slouch.slouch_score > effective_slouch_limit:
         issues.append(
-            (slouch.slouch_score / max(thresholds.slouch_sensitivity, 0.01), slouch.cause or "Straighten Neck")
+            (slouch.slouch_score / max(effective_slouch_limit, 0.01), slouch.cause or "Straighten Neck")
         )
 
-    if shoulder_delta > thresholds.shoulder_imbalance_threshold:
-        issues.append((shoulder_delta / max(thresholds.shoulder_imbalance_threshold, 0.01), "Uneven Shoulders"))
+    shoulder_sustained = False
+    shoulder_dampened = False
+    if writing_mode:
+        if shoulder_tracker is not None:
+            shoulder_tracker.reset()
+        if shoulder_delta > thresholds.shoulder_imbalance_threshold:
+            shoulder_dampened = True
+    else:
+        if shoulder_tracker is not None:
+            shoulder_sustained, shoulder_dampened = shoulder_tracker.observe(
+                signed_shoulder_delta,
+                thresholds.shoulder_imbalance_threshold,
+                hold_window_sec=thresholds.shoulder_hold_window_sec,
+                motion_dampening=thresholds.shoulder_motion_dampening,
+            )
+        else:
+            shoulder_sustained = shoulder_delta > thresholds.shoulder_imbalance_threshold
+
+        if shoulder_sustained and shoulder_delta > thresholds.shoulder_imbalance_threshold:
+            issues.append(
+                (
+                    shoulder_delta / max(thresholds.shoulder_imbalance_threshold, 0.01),
+                    "Shoulder Imbalance (Sustained)",
+                )
+            )
 
     issues.sort(key=lambda item: item[0], reverse=True)
     active_issues = tuple(label for _, label in issues)
@@ -294,4 +395,7 @@ def evaluate_posture(
         is_bad_posture=bool(active_issues),
         primary_issue=primary_issue,
         active_issues=active_issues,
+        shoulder_sustained=shoulder_sustained,
+        shoulder_dampened=shoulder_dampened,
+        writing_mode=writing_mode,
     )
