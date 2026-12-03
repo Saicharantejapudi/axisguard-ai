@@ -10,7 +10,9 @@ from PIL import Image
 from axisguard import __app_name__, __version__
 from axisguard.alerts.engine import AlertState
 from axisguard.config import AppConfig, ConfigManager, get_resource_root
+from axisguard.core.analytics import SessionSummary
 from axisguard.core.calibration import CalibrationProgress, CalibrationState
+from axisguard.storage.database import AggregateStats, SessionRecord
 from axisguard.ui.theme import (
     FONT_BADGE,
     FONT_BODY,
@@ -50,6 +52,8 @@ class AxisGuardDashboard(ctk.CTk):
         self._reset_cb: Optional[Callable[[], None]] = None
         self._camera_change_cb: Optional[Callable[[int], None]] = None
         self._quit_cb: Optional[Callable[[], None]] = None
+        self._clear_history_cb: Optional[Callable[[], None]] = None
+        self._refresh_history_cb: Optional[Callable[[], None]] = None
         self._is_paused_ui = False
         self._is_hidden_to_tray = False
         self._quitting = False
@@ -137,15 +141,32 @@ class AxisGuardDashboard(ctk.CTk):
         )
         self.left_panel.grid(row=1, column=0, sticky="nsew", padx=(16, 8), pady=(0, 16))
         self.left_panel.grid_columnconfigure(0, weight=1)
-        self.left_panel.grid_rowconfigure(1, weight=1)
+        self.left_panel.grid_rowconfigure(0, weight=1)
 
-        top_bar = ctk.CTkFrame(self.left_panel, fg_color="transparent")
-        top_bar.grid(row=0, column=0, sticky="ew", padx=16, pady=(14, 8))
+        self.left_tabs = ctk.CTkTabview(
+            self.left_panel,
+            fg_color=PALETTE.bg_surface,
+            segmented_button_fg_color=PALETTE.bg_card,
+            segmented_button_selected_color=PALETTE.accent_blue,
+            segmented_button_selected_hover_color=PALETTE.accent_blue_hover,
+            segmented_button_unselected_color=PALETTE.bg_card,
+            text_color=PALETTE.text_primary,
+            command=self._on_tab_changed,
+        )
+        self.left_tabs.grid(row=0, column=0, sticky="nsew", padx=10, pady=(4, 10))
+        live_tab = self.left_tabs.add("Live Monitor")
+        history_tab = self.left_tabs.add("Session History")
+
+        live_tab.grid_columnconfigure(0, weight=1)
+        live_tab.grid_rowconfigure(1, weight=1)
+
+        top_bar = ctk.CTkFrame(live_tab, fg_color="transparent")
+        top_bar.grid(row=0, column=0, sticky="ew", padx=6, pady=(4, 8))
         top_bar.grid_columnconfigure(0, weight=1)
 
         ctk.CTkLabel(
             top_bar,
-            text="Live Monitor",
+            text="Posture Feed",
             font=FONT_SECTION,
             text_color=PALETTE.text_primary,
         ).grid(row=0, column=0, sticky="w")
@@ -175,13 +196,13 @@ class AxisGuardDashboard(ctk.CTk):
         self.preview_switch.grid(row=0, column=2, sticky="e")
 
         self.preview_placeholder = ctk.CTkFrame(
-            self.left_panel,
+            live_tab,
             fg_color=PALETTE.bg_card,
             border_color=PALETTE.border_subtle,
             border_width=1,
             corner_radius=12,
         )
-        self.preview_placeholder.grid(row=1, column=0, sticky="nsew", padx=16, pady=(0, 12))
+        self.preview_placeholder.grid(row=1, column=0, sticky="nsew", padx=6, pady=(0, 10))
         self.preview_placeholder.grid_rowconfigure(0, weight=1)
         self.preview_placeholder.grid_columnconfigure(0, weight=1)
 
@@ -193,14 +214,94 @@ class AxisGuardDashboard(ctk.CTk):
         )
         self.preview_label.grid(row=0, column=0, sticky="nsew", padx=8, pady=8)
 
-        metrics_row = ctk.CTkFrame(self.left_panel, fg_color="transparent")
-        metrics_row.grid(row=2, column=0, sticky="ew", padx=16, pady=(0, 16))
+        metrics_row = ctk.CTkFrame(live_tab, fg_color="transparent")
+        metrics_row.grid(row=2, column=0, sticky="ew", padx=6, pady=(0, 8))
         for col in range(3):
             metrics_row.grid_columnconfigure(col, weight=1)
 
         self.roll_value_label = self._create_metric_card(metrics_row, 0, "Head Roll", "0.0°")
         self.slouch_value_label = self._create_metric_card(metrics_row, 1, "Forward Slouch", "0%")
         self.shoulder_value_label = self._create_metric_card(metrics_row, 2, "Shoulder Offset", "0%")
+
+        summary_strip = ctk.CTkFrame(
+            live_tab,
+            fg_color=PALETTE.bg_card,
+            border_color=PALETTE.border_subtle,
+            border_width=1,
+            corner_radius=12,
+        )
+        summary_strip.grid(row=3, column=0, sticky="ew", padx=6, pady=(0, 4))
+        for col in range(4):
+            summary_strip.grid_columnconfigure(col, weight=1)
+
+        self.sess_duration_lbl = self._create_compact_stat(summary_strip, 0, "Study Time", "00:00")
+        self.sess_score_lbl = self._create_compact_stat(summary_strip, 1, "Good Posture", "100%")
+        self.sess_alerts_lbl = self._create_compact_stat(summary_strip, 2, "Alerts", "0")
+        self.sess_issue_lbl = self._create_compact_stat(summary_strip, 3, "Top Issue", "None")
+
+        # Session History Tab
+        history_tab.grid_columnconfigure(0, weight=1)
+        history_tab.grid_rowconfigure(2, weight=1)
+
+        hist_header = ctk.CTkFrame(history_tab, fg_color="transparent")
+        hist_header.grid(row=0, column=0, sticky="ew", padx=6, pady=(6, 8))
+        hist_header.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            hist_header,
+            text="Local Study Sessions (Private SQLite)",
+            font=FONT_SECTION,
+            text_color=PALETTE.text_primary,
+        ).grid(row=0, column=0, sticky="w")
+
+        ctk.CTkButton(
+            hist_header,
+            text="Refresh",
+            width=84,
+            height=28,
+            font=FONT_SMALL,
+            fg_color=PALETTE.bg_elevated,
+            command=self._handle_refresh_history,
+        ).grid(row=0, column=1, padx=(0, 8))
+
+        ctk.CTkButton(
+            hist_header,
+            text="Clear History",
+            width=104,
+            height=28,
+            font=FONT_SMALL,
+            fg_color=PALETTE.alert_bg,
+            hover_color="#4B181E",
+            text_color=PALETTE.alert,
+            command=self._handle_clear_history,
+        ).grid(row=0, column=2)
+
+        self.agg_summary_label = ctk.CTkLabel(
+            history_tab,
+            text="All-time: 0 sessions · 100% good posture · 0 alerts",
+            font=FONT_SMALL,
+            text_color=PALETTE.text_secondary,
+            anchor="w",
+        )
+        self.agg_summary_label.grid(row=1, column=0, sticky="ew", padx=8, pady=(0, 8))
+
+        self.history_list_frame = ctk.CTkScrollableFrame(
+            history_tab,
+            fg_color=PALETTE.bg_card,
+            border_color=PALETTE.border_subtle,
+            border_width=1,
+            corner_radius=12,
+        )
+        self.history_list_frame.grid(row=2, column=0, sticky="nsew", padx=6, pady=(0, 6))
+        self.history_list_frame.grid_columnconfigure(0, weight=1)
+
+    def _create_compact_stat(self, parent: ctk.CTkFrame, column: int, label: str, initial: str) -> ctk.CTkLabel:
+        box = ctk.CTkFrame(parent, fg_color="transparent")
+        box.grid(row=0, column=column, sticky="ew", padx=10, pady=8)
+        ctk.CTkLabel(box, text=label, font=FONT_TINY, text_color=PALETTE.text_secondary).pack(anchor="w")
+        val = ctk.CTkLabel(box, text=initial, font=("Segoe UI", 14, "bold"), text_color=PALETTE.text_primary)
+        val.pack(anchor="w")
+        return val
 
     def _create_metric_card(self, parent: ctk.CTkFrame, column: int, title: str, initial: str) -> ctk.CTkLabel:
         card = ctk.CTkFrame(
@@ -550,6 +651,94 @@ class AxisGuardDashboard(ctk.CTk):
 
     def set_quit_callback(self, callback: Callable[[], None]) -> None:
         self._quit_cb = callback
+
+    def set_history_callbacks(
+        self,
+        *,
+        on_refresh: Optional[Callable[[], None]] = None,
+        on_clear: Optional[Callable[[], None]] = None,
+    ) -> None:
+        self._refresh_history_cb = on_refresh
+        self._clear_history_cb = on_clear
+
+    def _on_tab_changed(self) -> None:
+        if self.left_tabs.get() == "Session History":
+            self._handle_refresh_history()
+
+    def _handle_refresh_history(self) -> None:
+        if self._refresh_history_cb is not None:
+            self._refresh_history_cb()
+
+    def _handle_clear_history(self) -> None:
+        if self._clear_history_cb is not None:
+            self._clear_history_cb()
+
+    @property
+    def is_live_tab_active(self) -> bool:
+        try:
+            return self.left_tabs.get() == "Live Monitor"
+        except Exception:
+            return True
+
+    def update_session_summary(self, summary: SessionSummary) -> None:
+        """Update the live current-session analytics strip."""
+        total_sec = int(summary.active_seconds)
+        mins, secs = divmod(total_sec, 60)
+        hours, mins = divmod(mins, 60)
+        dur_str = f"{hours:d}:{mins:02d}:{secs:02d}" if hours else f"{mins:02d}:{secs:02d}"
+        self.sess_duration_lbl.configure(text=dur_str)
+
+        pct = summary.good_posture_pct
+        score_color = PALETTE.good if pct >= 80.0 else (PALETTE.warning if pct >= 60.0 else PALETTE.alert)
+        self.sess_score_lbl.configure(text=f"{pct:.0f}%", text_color=score_color)
+        self.sess_alerts_lbl.configure(text=str(summary.alert_count))
+        self.sess_issue_lbl.configure(text=(summary.top_issue or "None")[:18])
+
+    def update_history_panel(self, aggregate: AggregateStats, sessions: list[SessionRecord]) -> None:
+        """Render aggregate posture statistics and recent sessions into the History tab."""
+        total_mins = int(round(aggregate.total_active_seconds / 60.0))
+        self.agg_summary_label.configure(
+            text=(
+                f"All-time: {aggregate.total_sessions} sessions · "
+                f"{total_mins} min · {aggregate.overall_good_pct:.0f}% good · "
+                f"{aggregate.total_alerts} alerts · Top: {aggregate.most_common_issue}"
+            )
+        )
+        for child in self.history_list_frame.winfo_children():
+            child.destroy()
+
+        if not sessions:
+            ctk.CTkLabel(
+                self.history_list_frame,
+                text="No completed study sessions recorded yet.",
+                font=FONT_BODY,
+                text_color=PALETTE.text_muted,
+            ).grid(row=0, column=0, padx=12, pady=24)
+            return
+
+        for idx, rec in enumerate(sessions):
+            row_card = ctk.CTkFrame(
+                self.history_list_frame,
+                fg_color=PALETTE.bg_elevated,
+                corner_radius=10,
+            )
+            row_card.grid(row=idx, column=0, sticky="ew", padx=6, pady=4)
+            row_card.grid_columnconfigure(0, weight=1)
+
+            mins = max(0.0, rec.active_seconds / 60.0)
+            date_str = rec.started_at.replace("T", " ").replace("+00:00", " UTC")
+            issue_str = rec.top_issue or "No alerts"
+            line = (
+                f"{date_str}  |  {mins:.1f} min  |  "
+                f"{rec.good_posture_pct:.0f}% good  |  {rec.alert_count} alerts ({issue_str})"
+            )
+            ctk.CTkLabel(
+                row_card,
+                text=line,
+                font=FONT_SMALL,
+                text_color=PALETTE.text_primary,
+                anchor="w",
+            ).grid(row=0, column=0, sticky="ew", padx=12, pady=8)
 
     @property
     def is_window_visible(self) -> bool:

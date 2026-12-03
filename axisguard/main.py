@@ -71,6 +71,10 @@ class AxisGuardApp:
             on_reset=self._on_reset_defaults,
             on_camera_change=self._on_camera_changed,
         )
+        self.dashboard.set_history_callbacks(
+            on_refresh=self._refresh_history_ui,
+            on_clear=self._clear_history_ui,
+        )
         self.dashboard.set_quit_callback(self.shutdown)
 
     def _on_preview_toggle(self, enabled: bool) -> None:
@@ -103,6 +107,22 @@ class AxisGuardApp:
         self.worker.update_config(self.config)
         self.config_manager.save(self.config)
 
+    def _refresh_history_ui(self) -> None:
+        try:
+            agg = self.db.get_aggregate_stats()
+            recent = self.db.get_recent_sessions(limit=15)
+            self.dashboard.update_history_panel(agg, recent)
+        except Exception as exc:
+            _log.warning("Failed refreshing history UI: %s", exc)
+
+    def _clear_history_ui(self) -> None:
+        try:
+            self.db.clear_all_history()
+            self.session_tracker.reset_for_new_session()
+            self._refresh_history_ui()
+        except Exception as exc:
+            _log.warning("Failed clearing history: %s", exc)
+
     def _handle_tray_actions(self) -> None:
         for action, payload in self.tray.drain_actions():
             if action == "open_dashboard":
@@ -128,7 +148,9 @@ class AxisGuardApp:
             return
 
         visible = self.dashboard.is_window_visible
-        self.worker.set_render_preview(visible and self.config.camera.preview_enabled)
+        self.worker.set_render_preview(
+            visible and self.dashboard.is_live_tab_active and self.config.camera.preview_enabled
+        )
 
         snap = self.worker.get_snapshot()
         decision = snap.decision
@@ -160,6 +182,7 @@ class AxisGuardApp:
                 decision.paused_remaining_sec,
             )
             self.dashboard.update_calibration_progress(snap.calibration, snap.drift_suggested)
+            self.dashboard.update_session_summary(snap.session)
 
             if snap.evaluation is not None:
                 self.dashboard.update_metric_cards(
