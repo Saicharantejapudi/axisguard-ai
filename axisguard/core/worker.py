@@ -162,6 +162,11 @@ class PostureWorker:
         with self._snapshot_lock:
             return self._latest_snapshot
 
+    def get_effective_config(self) -> AppConfig:
+        """Return a thread-safe copy of the worker's active configuration (including baseline)."""
+        with self._state_lock:
+            return AppConfig.from_dict(self._config.to_dict())
+
     def _publish_snapshot(self, snapshot: WorkerSnapshot) -> None:
         with self._snapshot_lock:
             self._latest_snapshot = snapshot

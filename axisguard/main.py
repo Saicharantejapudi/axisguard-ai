@@ -14,6 +14,7 @@ from axisguard.alerts.engine import AlertState
 from axisguard.alerts.toast import WindowsToastNotifier
 from axisguard.config import ConfigManager, get_resource_root
 from axisguard.core.analytics import SessionTracker
+from axisguard.core.calibration import CalibrationState
 from axisguard.core.worker import PostureWorker
 from axisguard.logger import configure_logging, get_logger
 from axisguard.storage.database import PostureDatabase
@@ -59,6 +60,7 @@ class AxisGuardApp:
 
         self._shutting_down = False
         self._last_episode_ts: float = 0.0
+        self._save_after_id: Optional[str] = None
 
         self._wire_callbacks()
 
@@ -89,6 +91,27 @@ class AxisGuardApp:
         self.audio.set_volume(config.alerts.audio_volume)
         self.toast.set_enabled(config.alerts.toast_enabled)
         self.worker.update_config(config)
+        self._schedule_debounced_save()
+
+    def _schedule_debounced_save(self) -> None:
+        if self._shutting_down:
+            return
+        if self._save_after_id is not None:
+            try:
+                self.dashboard.after_cancel(self._save_after_id)
+            except Exception:
+                pass
+        self._save_after_id = self.dashboard.after(600, self._flush_settings)
+
+    def _flush_settings(self) -> None:
+        self._save_after_id = None
+        try:
+            effective = self.worker.get_effective_config()
+            if effective.baseline.calibrated:
+                self.dashboard.config.baseline = effective.baseline
+            self.config_manager.save(self.dashboard.config)
+        except Exception as exc:
+            _log.warning("Failed persisting settings: %s", exc)
 
     def _on_toggle_pause(self) -> None:
         snap = self.worker.get_snapshot()
@@ -157,6 +180,10 @@ class AxisGuardApp:
 
         self.tray.set_status(decision.state, decision.issue)
 
+        if snap.calibration.state == CalibrationState.COMPLETED and snap.calibration.baseline is not None:
+            self.dashboard.config.baseline = snap.calibration.baseline
+            self.config.baseline = snap.calibration.baseline
+
         # Update floating warning pill & subtle screen-edge glow
         if decision.state == AlertState.ALERTING:
             if self.config.alerts.pill_enabled:
@@ -224,10 +251,14 @@ class AxisGuardApp:
         self._shutting_down = True
         _log.info("Shutting down %s cleanly", __app_name__)
 
-        try:
-            self.config_manager.save(self.dashboard.config)
-        except Exception as exc:
-            _log.warning("Failed saving settings during exit: %s", exc)
+        if self._save_after_id is not None:
+            try:
+                self.dashboard.after_cancel(self._save_after_id)
+            except Exception:
+                pass
+            self._save_after_id = None
+
+        self._flush_settings()
 
         self.worker.stop()
         self.db.close()
