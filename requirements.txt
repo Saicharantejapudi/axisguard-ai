@@ -1,0 +1,9 @@
+# AxisGuard runtime dependencies (pinned for reproducible, secure builds)
+mediapipe==1.2.3
+opencv-python==5.1.0.95
+numpy==2.5.5
+customtkinter==6.0.0
+pillow==13.0.0
+pystray==0.19.5
+winotify==1.1.0
+pygame==2.6.1
