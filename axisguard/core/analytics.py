@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 import time
 from typing import Callable, Optional
 
 from axisguard.alerts.engine import AlertDecision, AlertState
+from axisguard.core.metrics import PostureEvaluation
 from axisguard.storage.database import PostureDatabase
 
 _MAX_FRAME_DT_SEC = 1.5
@@ -48,13 +50,18 @@ class SessionTracker:
         self._alert_seconds = 0.0
         self._alert_count = 0
         self._top_issue = "None"
+        self._issue_counts: Counter[str] = Counter()
 
     @property
     def session_id(self) -> Optional[int]:
         return self._session_id
 
-    def observe(self, decision: AlertDecision) -> SessionSummary:
-        """Update session durations for the current worker cycle."""
+    def observe(
+        self,
+        decision: AlertDecision,
+        evaluation: Optional[PostureEvaluation] = None,
+    ) -> SessionSummary:
+        """Update session durations, alert counts, and top issue for the current cycle."""
         now = self._clock()
         dt = max(0.0, min(_MAX_FRAME_DT_SEC, now - self._last_tick))
         self._last_tick = now
@@ -67,6 +74,22 @@ class SessionTracker:
                 self._warning_seconds += dt
             else:
                 self._alert_seconds += dt
+
+        if decision.new_alert_episode:
+            issue = decision.issue or "Check Posture"
+            self._alert_count += 1
+            self._issue_counts[issue] += 1
+            self._top_issue = self._issue_counts.most_common(1)[0][0]
+            if self._db is not None and self._session_id is not None:
+                self._db.record_event(
+                    self._session_id,
+                    issue_type=issue,
+                    severity=1.0,
+                    roll_deg=evaluation.roll_delta_deg if evaluation else 0.0,
+                    slouch_score=evaluation.slouch_score if evaluation else 0.0,
+                    shoulder_delta=evaluation.shoulder_delta if evaluation else 0.0,
+                )
+                self.flush(ended=False)
 
         if self._db is not None and (now - self._last_flush) >= self._flush_interval:
             self.flush(ended=False)
@@ -114,6 +137,7 @@ class SessionTracker:
         self._alert_seconds = 0.0
         self._alert_count = 0
         self._top_issue = "None"
+        self._issue_counts.clear()
         now = self._clock()
         self._last_tick = now
         self._last_flush = now

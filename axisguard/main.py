@@ -13,8 +13,10 @@ from axisguard.alerts.audio import AudioAlertPlayer
 from axisguard.alerts.engine import AlertState
 from axisguard.alerts.toast import WindowsToastNotifier
 from axisguard.config import ConfigManager, get_resource_root
+from axisguard.core.analytics import SessionTracker
 from axisguard.core.worker import PostureWorker
 from axisguard.logger import configure_logging, get_logger
+from axisguard.storage.database import PostureDatabase
 from axisguard.ui.dashboard import AxisGuardDashboard
 from axisguard.ui.edge_glow import ScreenEdgeGlow
 from axisguard.ui.tray import SystemTrayController
@@ -51,7 +53,9 @@ class AxisGuardApp:
         self.pill = FloatingWarningPill(self.dashboard)
         self.edge_glow = ScreenEdgeGlow(self.dashboard)
         self.tray = SystemTrayController()
-        self.worker = PostureWorker(self.config_manager)
+        self.db = PostureDatabase()
+        self.session_tracker = SessionTracker(db=self.db)
+        self.worker = PostureWorker(self.config_manager, session_tracker=self.session_tracker)
 
         self._shutting_down = False
         self._last_episode_ts: float = 0.0
@@ -203,6 +207,7 @@ class AxisGuardApp:
             _log.warning("Failed saving settings during exit: %s", exc)
 
         self.worker.stop()
+        self.db.close()
         self.tray.stop()
         self.audio.close()
         self.toast.close()

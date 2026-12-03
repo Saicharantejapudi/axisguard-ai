@@ -11,6 +11,7 @@ from PIL import Image
 
 from axisguard.alerts.engine import AlertDecision, AlertEngine, AlertState
 from axisguard.config import AppConfig, ConfigManager
+from axisguard.core.analytics import SessionSummary, SessionTracker
 from axisguard.core.calibration import (
     CalibrationManager,
     CalibrationProgress,
@@ -37,6 +38,7 @@ class WorkerSnapshot:
     camera_error: str
     preview_image: Optional[Image.Image]
     fps: float
+    session: SessionSummary
 
 
 class PostureWorker:
@@ -50,6 +52,7 @@ class PostureWorker:
         landmarker: Optional[PostureLandmarker] = None,
         alert_engine: Optional[AlertEngine] = None,
         calibration_manager: Optional[CalibrationManager] = None,
+        session_tracker: Optional[SessionTracker] = None,
     ) -> None:
         self._config_manager = config_manager
         self._config: AppConfig = replace(config_manager.config)
@@ -67,6 +70,7 @@ class PostureWorker:
         self._landmarker = landmarker or PostureLandmarker(auto_download=True)
         self._alert_engine = alert_engine or AlertEngine()
         self._calibration = calibration_manager or CalibrationManager(config_manager=config_manager)
+        self._session_tracker = session_tracker or SessionTracker()
         self._smoother = MetricSmoother(window_size=self._config.smoothing_window)
         self._drift_detector = SetupDriftDetector()
 
@@ -92,6 +96,7 @@ class PostureWorker:
             camera_error="",
             preview_image=None,
             fps=0.0,
+            session=self._session_tracker.summary(),
         )
 
     def start(self) -> None:
@@ -110,6 +115,7 @@ class PostureWorker:
             self._thread.join(timeout=timeout)
         self._camera.release()
         self._landmarker.close()
+        self._session_tracker.finalize()
         _log.info("Stopped posture worker thread")
 
     def update_config(self, config: AppConfig) -> None:
@@ -182,6 +188,7 @@ class PostureWorker:
                 if self._camera.is_open:
                     self._camera.release()
                 decision = self._alert_engine.update(None, cfg.thresholds)
+                session = self._session_tracker.observe(decision)
                 self._publish_snapshot(
                     WorkerSnapshot(
                         decision=decision,
@@ -191,6 +198,7 @@ class PostureWorker:
                         camera_error="",
                         preview_image=None,
                         fps=0.0,
+                        session=session,
                     )
                 )
                 self._stop_event.wait(0.20)
@@ -214,6 +222,7 @@ class PostureWorker:
                         self._reconnect_backoff_sec = min(10.0, self._reconnect_backoff_sec * 1.5)
                 if not self._camera.is_open:
                     decision = self._alert_engine.update(None, cfg.thresholds)
+                    session = self._session_tracker.observe(decision)
                     self._publish_snapshot(
                         WorkerSnapshot(
                             decision=decision,
@@ -223,6 +232,7 @@ class PostureWorker:
                             camera_error=self._camera_error,
                             preview_image=None,
                             fps=0.0,
+                            session=session,
                         )
                     )
                     self._stop_event.wait(0.25)
@@ -263,6 +273,7 @@ class PostureWorker:
 
             drift_suggested = self._drift_detector.observe(landmarks, cfg.baseline)
             decision = self._alert_engine.update(evaluation, cfg.thresholds)
+            session = self._session_tracker.observe(decision, evaluation)
 
             preview_pil: Optional[Image.Image] = None
             if render_preview:
@@ -285,5 +296,6 @@ class PostureWorker:
                     camera_error="",
                     preview_image=preview_pil,
                     fps=self._fps_actual,
+                    session=session,
                 )
             )
