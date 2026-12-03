@@ -134,3 +134,29 @@ def compute_slouch_metrics(
         slouch_score=float(slouch_score),
         cause=cause,
     )
+
+
+def compute_shoulder_imbalance(landmarks: PostureLandmarks) -> Optional[float]:
+    """Compute signed vertical shoulder asymmetry normalized by shoulder width.
+
+    Returns ``None`` if shoulder landmarks are missing or low-confidence.
+    """
+    ls = landmarks.left_shoulder
+    rs = landmarks.right_shoulder
+    if ls is None or rs is None:
+        return None
+    if ls.visibility < _MIN_VISIBILITY or rs.visibility < _MIN_VISIBILITY:
+        return None
+
+    p_left, p_right = (ls, rs) if ls.x <= rs.x else (rs, ls)
+    shoulder_width = p_right.x - p_left.x
+    if shoulder_width < _MIN_SHOULDER_WIDTH:
+        return None
+
+    # Positive when user's left shoulder drops lower than right shoulder (screen y increases downward)
+    imbalance = (p_left.y - p_right.y) / shoulder_width
+    if not landmarks.mirrored:
+        imbalance = -imbalance
+    if not math.isfinite(imbalance):
+        return None
+    return float(imbalance)
