@@ -10,6 +10,7 @@ from PIL import Image
 from axisguard import __app_name__, __version__
 from axisguard.alerts.engine import AlertState
 from axisguard.config import AppConfig, ConfigManager
+from axisguard.core.calibration import CalibrationProgress, CalibrationState
 from axisguard.ui.theme import (
     FONT_BADGE,
     FONT_BODY,
@@ -43,6 +44,11 @@ class AxisGuardDashboard(ctk.CTk):
         self.config: AppConfig = self.config_manager.load()
         self._preview_toggle_cb: Optional[Callable[[bool], None]] = None
         self._config_changed_cb: Optional[Callable[[AppConfig], None]] = None
+        self._calibrate_cb: Optional[Callable[[], None]] = None
+        self._toggle_pause_cb: Optional[Callable[[], None]] = None
+        self._reset_cb: Optional[Callable[[], None]] = None
+        self._camera_change_cb: Optional[Callable[[int], None]] = None
+        self._is_paused_ui = False
         self._current_ctk_image: Optional[ctk.CTkImage] = None
 
         self.title(f"{__app_name__} v{__version__}")
@@ -217,10 +223,104 @@ class AxisGuardDashboard(ctk.CTk):
             text_color=PALETTE.text_secondary,
             anchor="w",
         )
-        self.issue_hint_label.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 12))
+        self.issue_hint_label.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 10))
 
-        self._build_sensitivity_card(row=2)
-        self._build_alerts_card(row=3)
+        self._build_actions_card(row=2)
+        self._build_sensitivity_card(row=3)
+        self._build_alerts_card(row=4)
+
+    def _build_actions_card(self, row: int) -> None:
+        card = ctk.CTkFrame(
+            self.right_panel,
+            fg_color=PALETTE.bg_card,
+            border_color=PALETTE.border_subtle,
+            border_width=1,
+            corner_radius=12,
+        )
+        card.grid(row=row, column=0, sticky="ew", padx=8, pady=(0, 12))
+        card.grid_columnconfigure((0, 1), weight=1)
+
+        self.calibrate_btn = ctk.CTkButton(
+            card,
+            text="Calibrate Good Posture",
+            height=40,
+            corner_radius=10,
+            font=("Segoe UI", 13, "bold"),
+            fg_color=PALETTE.accent_blue,
+            hover_color=PALETTE.accent_blue_hover,
+            command=self._handle_calibrate_click,
+        )
+        self.calibrate_btn.grid(row=0, column=0, columnspan=2, sticky="ew", padx=12, pady=(12, 8))
+
+        self.cal_progress = ctk.CTkProgressBar(
+            card,
+            height=6,
+            progress_color=PALETTE.accent_cyan,
+            fg_color=PALETTE.bg_elevated,
+        )
+        self.cal_progress.set(1.0 if self.config.baseline.calibrated else 0.0)
+        self.cal_progress.grid(row=1, column=0, columnspan=2, sticky="ew", padx=12, pady=(0, 6))
+
+        cal_text = (
+            "Personal baseline calibrated"
+            if self.config.baseline.calibrated
+            else "Tip: Click Calibrate while sitting upright (3s countdown)"
+        )
+        self.calibration_status_label = ctk.CTkLabel(
+            card,
+            text=cal_text,
+            font=FONT_SMALL,
+            text_color=PALETTE.good if self.config.baseline.calibrated else PALETTE.text_secondary,
+            anchor="w",
+            wraplength=310,
+        )
+        self.calibration_status_label.grid(row=2, column=0, columnspan=2, sticky="ew", padx=12, pady=(0, 10))
+
+        self.pause_btn = ctk.CTkButton(
+            card,
+            text="Pause 15m",
+            height=34,
+            corner_radius=8,
+            fg_color=PALETTE.bg_elevated,
+            hover_color=PALETTE.border_subtle,
+            text_color=PALETTE.text_primary,
+            font=FONT_SMALL,
+            command=self._handle_pause_click,
+        )
+        self.pause_btn.grid(row=3, column=0, sticky="ew", padx=(12, 6), pady=(0, 10))
+
+        self.reset_btn = ctk.CTkButton(
+            card,
+            text="Reset Defaults",
+            height=34,
+            corner_radius=8,
+            fg_color=PALETTE.bg_elevated,
+            hover_color=PALETTE.border_subtle,
+            text_color=PALETTE.text_secondary,
+            font=FONT_SMALL,
+            command=self._handle_reset_click,
+        )
+        self.reset_btn.grid(row=3, column=1, sticky="ew", padx=(6, 12), pady=(0, 10))
+
+        cam_row = ctk.CTkFrame(card, fg_color="transparent")
+        cam_row.grid(row=4, column=0, columnspan=2, sticky="ew", padx=12, pady=(0, 12))
+        cam_row.grid_columnconfigure(1, weight=1)
+
+        ctk.CTkLabel(
+            cam_row, text="Webcam Device", font=FONT_SMALL, text_color=PALETTE.text_secondary
+        ).grid(row=0, column=0, sticky="w", padx=(0, 10))
+
+        self.camera_var = ctk.StringVar(value=f"Camera {self.config.camera.device_index}")
+        self.camera_combo = ctk.CTkComboBox(
+            cam_row,
+            values=[f"Camera {i}" for i in range(4)],
+            variable=self.camera_var,
+            state="readonly",
+            height=30,
+            font=FONT_SMALL,
+            command=self._handle_camera_selected,
+        )
+        self.camera_combo.grid(row=0, column=1, sticky="ew")
 
     def _add_slider_row(
         self,
@@ -391,6 +491,88 @@ class AxisGuardDashboard(ctk.CTk):
     def set_config_changed_callback(self, callback: Callable[[AppConfig], None]) -> None:
         self._config_changed_cb = callback
 
+    def set_action_callbacks(
+        self,
+        *,
+        on_calibrate: Optional[Callable[[], None]] = None,
+        on_toggle_pause: Optional[Callable[[], None]] = None,
+        on_reset: Optional[Callable[[], None]] = None,
+        on_camera_change: Optional[Callable[[int], None]] = None,
+    ) -> None:
+        self._calibrate_cb = on_calibrate
+        self._toggle_pause_cb = on_toggle_pause
+        self._reset_cb = on_reset
+        self._camera_change_cb = on_camera_change
+
+    def _handle_calibrate_click(self) -> None:
+        if self._calibrate_cb is not None:
+            self._calibrate_cb()
+
+    def _handle_pause_click(self) -> None:
+        if self._toggle_pause_cb is not None:
+            self._toggle_pause_cb()
+
+    def _handle_reset_click(self) -> None:
+        self.config = self.config_manager.reset_defaults(preserve_baseline=True)
+        self.sync_controls_from_config()
+        if self._reset_cb is not None:
+            self._reset_cb()
+
+    def _handle_camera_selected(self, choice: str) -> None:
+        try:
+            idx = int(choice.replace("Camera", "").strip())
+        except ValueError:
+            idx = 0
+        self.config.camera.device_index = idx
+        self._emit_config_changed()
+        if self._camera_change_cb is not None:
+            self._camera_change_cb(idx)
+
+    def update_camera_choices(self, indices: list[int]) -> None:
+        """Update available camera options safely on the UI thread."""
+        values = [f"Camera {i}" for i in (indices or [0])]
+        current = f"Camera {self.config.camera.device_index}"
+        if current not in values:
+            values.append(current)
+        self.camera_combo.configure(values=values)
+        self.camera_var.set(current)
+
+    def update_calibration_progress(self, progress: CalibrationProgress, drift_suggested: bool = False) -> None:
+        """Refresh calibration progress bar, button state, and drift recommendation."""
+        if progress.state == CalibrationState.COUNTDOWN:
+            self.calibrate_btn.configure(text=f"Calibrating ({max(1, int(progress.remaining_sec + 0.99))}s)...", state="disabled")
+            self.cal_progress.set(progress.progress_ratio)
+            self.calibration_status_label.configure(text=progress.message, text_color=PALETTE.accent_cyan)
+            return
+
+        self.calibrate_btn.configure(text="Calibrate Good Posture", state="normal")
+        if progress.state == CalibrationState.FAILED:
+            self.cal_progress.set(0.0)
+            self.calibration_status_label.configure(text=progress.message, text_color=PALETTE.alert)
+        elif drift_suggested:
+            self.cal_progress.set(1.0)
+            self.calibration_status_label.configure(
+                text="Screen or chair height shifted — consider re-calibrating",
+                text_color=PALETTE.warning,
+            )
+        elif self.config.baseline.calibrated or progress.state == CalibrationState.COMPLETED:
+            self.cal_progress.set(1.0)
+            self.calibration_status_label.configure(
+                text="Personal baseline calibrated",
+                text_color=PALETTE.good,
+            )
+
+    def set_paused_ui(self, is_paused: bool, remaining_sec: Optional[float] = None) -> None:
+        self._is_paused_ui = is_paused
+        if is_paused:
+            if remaining_sec is not None:
+                mins = max(1, int(round(remaining_sec / 60.0)))
+                self.pause_btn.configure(text=f"Resume ({mins}m left)", fg_color=PALETTE.accent_blue)
+            else:
+                self.pause_btn.configure(text="Resume", fg_color=PALETTE.accent_blue)
+        else:
+            self.pause_btn.configure(text="Pause 15m", fg_color=PALETTE.bg_elevated)
+
     def _emit_config_changed(self) -> None:
         if self._config_changed_cb is not None:
             self._config_changed_cb(self.config)
@@ -414,6 +596,7 @@ class AxisGuardDashboard(ctk.CTk):
         self.volume_slider.set(a.audio_volume * 100.0)
         self.volume_val_label.configure(text=f"{a.audio_volume * 100.0:.0f}%")
         self.preview_var.set(self.config.camera.preview_enabled)
+        self.camera_var.set(f"Camera {self.config.camera.device_index}")
 
     def set_status(self, state: AlertState, issue: str = "") -> None:
         """Update the live posture status badge color and label."""
