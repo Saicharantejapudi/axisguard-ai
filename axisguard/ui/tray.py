@@ -64,6 +64,7 @@ class SystemTrayController:
         self._lock = threading.Lock()
         self._state = AlertState.PAUSED
         self._is_paused = False
+        self._writing_mode = False
         self._last_title = _STATE_TITLES[AlertState.PAUSED]
         self._icon: Optional[pystray.Icon] = None
         self._started = False
@@ -102,6 +103,11 @@ class SystemTrayController:
             pystray.MenuItem(
                 "Calibrate Good Posture",
                 lambda icon, item: self._enqueue("calibrate"),
+            ),
+            pystray.MenuItem(
+                "Writing / Note-Taking Mode",
+                lambda icon, item: self._enqueue("toggle_writing_mode"),
+                checked=lambda item: self._writing_mode,
             ),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(
@@ -146,26 +152,37 @@ class SystemTrayController:
                 self._icon = None
                 self._started = False
 
-    def set_status(self, state: AlertState, issue: str = "") -> None:
-        """Update tray icon color, pause state, and hover tooltip when state changes."""
+    def set_writing_mode(self, enabled: bool) -> None:
+        """Synchronize the tray menu check state immediately."""
+        self.set_status(self._state, writing_mode=bool(enabled))
+
+    def set_status(self, state: AlertState, issue: str = "", writing_mode: bool = False) -> None:
+        """Update tray icon color, pause state, Writing Mode check, and hover tooltip."""
         paused_now = state == AlertState.PAUSED
-        title = (
+        writing_now = bool(writing_mode)
+        base_title = (
             f"AxisGuard — {issue}"
             if issue and state in (AlertState.GRACE_PERIOD, AlertState.ALERTING)
             else _STATE_TITLES.get(state, "AxisGuard")
         )
+        title = (
+            base_title.replace("AxisGuard —", "AxisGuard [Writing Mode] —", 1)
+            if writing_now and "AxisGuard —" in base_title
+            else base_title
+        )
         with self._lock:
-            pause_changed = paused_now != self._is_paused
-            if state == self._state and title == self._last_title and not pause_changed:
+            menu_changed = (paused_now != self._is_paused) or (writing_now != self._writing_mode)
+            if state == self._state and title == self._last_title and not menu_changed:
                 return
             self._state = state
             self._is_paused = paused_now
+            self._writing_mode = writing_now
             self._last_title = title
             if self._icon is not None and self._started:
                 try:
                     self._icon.icon = self._cached_icons.get(state, self._cached_icons[AlertState.PAUSED])
                     self._icon.title = title[:120]
-                    if pause_changed:
+                    if menu_changed:
                         self._icon.update_menu()
                 except Exception:
                     pass

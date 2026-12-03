@@ -84,6 +84,7 @@ class AxisGuardApp:
             on_clear=self._clear_history_ui,
         )
         self.dashboard.set_startup_callback(self._on_startup_toggle)
+        self.dashboard.set_writing_mode_callback(self._on_writing_mode_changed)
         self.dashboard.set_quit_callback(self.shutdown)
 
     def _on_preview_toggle(self, enabled: bool) -> None:
@@ -156,6 +157,11 @@ class AxisGuardApp:
     def _on_startup_toggle(self, enabled: bool) -> bool:
         return set_launch_on_startup(enabled, minimized=True)
 
+    def _on_writing_mode_changed(self, enabled: bool) -> None:
+        self.config.thresholds.writing_mode = bool(enabled)
+        self.worker.set_writing_mode(enabled)
+        self.tray.set_writing_mode(enabled)
+
     def _handle_tray_actions(self) -> None:
         for action, payload in self.tray.drain_actions():
             if action == "open_dashboard":
@@ -163,6 +169,11 @@ class AxisGuardApp:
             elif action == "calibrate":
                 self.dashboard.show_from_tray()
                 self.worker.start_calibration()
+            elif action == "toggle_writing_mode":
+                new_val = not bool(self.dashboard.config.thresholds.writing_mode)
+                self.dashboard.set_writing_mode_ui(new_val)
+                self._on_writing_mode_changed(new_val)
+                self._schedule_debounced_save()
             elif action == "pause":
                 dur = float(payload) if isinstance(payload, (int, float)) else 900.0
                 self.worker.pause(duration_sec=dur)
@@ -188,7 +199,7 @@ class AxisGuardApp:
         snap = self.worker.get_snapshot()
         decision = snap.decision
 
-        self.tray.set_status(decision.state, decision.issue)
+        self.tray.set_status(decision.state, decision.issue, writing_mode=decision.writing_mode)
 
         if snap.calibration.state == CalibrationState.COMPLETED and snap.calibration.baseline is not None:
             self.dashboard.config.baseline = snap.calibration.baseline
@@ -213,7 +224,12 @@ class AxisGuardApp:
             self.toast.notify("AxisGuard Posture Alert", decision.issue or "Please straighten your posture.")
 
         if visible:
-            self.dashboard.set_status(decision.state, decision.issue)
+            self.dashboard.set_status(
+                decision.state,
+                decision.issue,
+                writing_mode=decision.writing_mode,
+                shoulder_dampened=bool(snap.evaluation and snap.evaluation.shoulder_dampened),
+            )
             self.dashboard.set_paused_ui(
                 decision.state == AlertState.PAUSED,
                 decision.paused_remaining_sec,
@@ -227,6 +243,8 @@ class AxisGuardApp:
                     snap.evaluation.slouch_score,
                     snap.evaluation.shoulder_delta,
                     fps=snap.fps,
+                    writing_mode=snap.evaluation.writing_mode,
+                    shoulder_sustained=snap.evaluation.shoulder_sustained,
                 )
 
             if snap.camera_error:
