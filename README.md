@@ -11,8 +11,8 @@ AxisGuard uses your laptop webcam and on-device **MediaPipe** face and pose land
 - **On-Device Vision (Zero Cloud):** All inference runs locally via MediaPipe (`FaceLandmarker` & `PoseLandmarker`) in memory. No images or telemetry leave your machine.
 - **1-Click Personal Baseline Calibration:** Adapts to your seating height, laptop screen angle, and distance with a 3-second calibration countdown.
 - **Smart Anti-False-Positive Alerts:** Configurable grace period (default 4s) and cooldown logic prevent false alarms during brief movements (sipping water, reading notes).
-- **Low-CPU Background & System Tray Mode:** Processes downscaled `640x480` frames at ~15–20 FPS and continues silently from the Windows System Tray with dynamic status colors.
-- **Local Analytics & Hardened Storage:** Session scores, duration, and posture event counts are stored locally in a restricted-permission SQLite database and JSON configuration under `%LOCALAPPDATA%\AxisGuard`.
+- **Low-CPU Background & System Tray Mode:** Processes downscaled `640×480` frames at ~15–20 FPS and skips overlay rendering whenever the live preview or dashboard is hidden.
+- **Hardened Local Persistence:** Session metrics, alert counts, and preferences are stored locally under `%LOCALAPPDATA%\AxisGuard` with private user-only ACL permissions.
 
 ---
 
@@ -26,9 +26,68 @@ python -m venv .venv
 # 2. Install pinned dependencies
 pip install -r requirements.txt
 
-# 3. Launch AxisGuard
+# 3. Verify & cache MediaPipe models (also auto-verified on first run)
+python .\scripts\download_models.py
+
+# 4. Launch AxisGuard
 python -m axisguard
 ```
+
+---
+
+## Keyboard Shortcuts
+
+When the AxisGuard dashboard window is focused:
+
+| Shortcut | Action |
+| :--- | :--- |
+| `Ctrl + Shift + C` | Start 3-second **Calibrate Good Posture** countdown |
+| `Ctrl + Shift + P` | Toggle **Pause 15 mins / Resume** monitoring |
+| `Ctrl + Shift + V` | Toggle **Live Webcam Preview** ON/OFF |
+
+---
+
+## System Tray Controls & Status Colors
+
+Closing (`×`) or minimizing the dashboard sends AxisGuard smoothly to the Windows System Tray while continuing background posture tracking.
+
+### Tray Icon Colors
+- **Green:** Good posture (within your calibrated thresholds).
+- **Yellow / Amber:** Grace period active (brief movement detected; waiting for grace delay before alerting).
+- **Red:** Posture alert active (sustained tilt, forward slouch, or uneven shoulders past grace delay).
+- **Gray:** Monitoring paused (camera hardware released and LED off) or no face currently in frame.
+
+### Right-Click Tray Menu
+- **Open Dashboard** *(also triggered by double-clicking the tray icon)*
+- **Calibrate Good Posture**
+- **Pause 15 mins** / **Pause 30 mins**
+- **Resume Monitoring**
+- **Quit** *(cleanly shuts down worker, releases webcam, saves settings, and exits)*
+
+---
+
+## Calibration Tips
+
+1. **Frame Your Head & Upper Shoulders:** Position your laptop screen so your face and top of both shoulders sit comfortably in frame.
+2. **Sit Naturally Upright:** Click **Calibrate Good Posture** (`Ctrl+Shift+C`) while looking directly at the center of your study window—don't hold an unnatural rigid pose.
+3. **Re-Calibrate After Hardware Shifts:** If you raise/lower your chair or tilt your laptop lid significantly, run calibration again so your baseline adapts.
+4. **Even Front Lighting:** Avoid strong backlighting behind your chair; soft front screen light gives the most stable landmark tracking.
+5. **Save Battery During Long Sessions:** Toggle **Live Preview** OFF or minimize to the tray once calibrated to skip UI frame drawing while keeping full posture alerts active.
+
+---
+
+## Security & Privacy Architecture
+
+AxisGuard is designed for strict local privacy and defense-in-depth:
+
+- **Zero Frame Persistence & Hardware Release:** Camera frames live strictly in RAM (`640×480` in-memory buffers), are never written to disk, and the webcam handle is released immediately whenever monitoring is paused or exited.
+- **SHA-256 Verified Model Loading:** Official MediaPipe `.task` models are verified against pinned SHA-256 digests (`hmac.compare_digest`) over TLS and loaded directly via in-memory `model_asset_buffer` to prevent disk TOCTOU tampering.
+- **Windows Private Directory ACLs:** `%LOCALAPPDATA%\AxisGuard` is restricted to the current Windows user SID (`icacls` inheritance removed).
+- **Injection-Resistant Persistence & Notifications:**
+  - All SQLite queries are 100% parameterized with `PRAGMA secure_delete = ON` and symlink checks.
+  - Configuration files use bounded JSON reads (`256 KB` cap, rejecting `NaN`/`Infinity` and symlinks), strict range clamping, and atomic `os.replace` writes.
+  - Windows toast text passes strict allowlist sanitization before invoking `winotify`.
+  - Optional HKCU startup registration strictly quotes executable paths, rejects temp-directory executables, and never requests admin elevation (`uac_admin=False`).
 
 ---
 
@@ -43,5 +102,6 @@ axisguard/
   storage/    # Parameterized local SQLite database & atomic config persistence
   utils/      # Hardened Windows startup registration helpers
   security.py # Input validation, path containment, Windows ACL & integrity checks
-tests/        # Unit and security regression tests
+scripts/      # Model verification downloader and PyInstaller build automation
+tests/        # Unit, performance, edge-case, and security regression tests
 ```
