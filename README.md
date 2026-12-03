@@ -1,4 +1,4 @@
-# AxisGuard
+# AxisGuard (v1.0.1)
 
 **Local-first, privacy-preserving real-time posture monitor for Windows.**
 
@@ -10,7 +10,8 @@ AxisGuard uses your laptop webcam and on-device **MediaPipe** face and pose land
 
 - **On-Device Vision (Zero Cloud):** All inference runs locally via MediaPipe (`FaceLandmarker` & `PoseLandmarker`) in memory. No images or telemetry leave your machine.
 - **1-Click Personal Baseline Calibration:** Adapts to your seating height, laptop screen angle, and distance with a 3-second calibration countdown.
-- **Smart Anti-False-Positive Alerts:** Configurable grace period (default 4s) and cooldown logic prevent false alarms during brief movements (sipping water, reading notes).
+- **Smart Anti-False-Positive Alerts:** Independent grace periods (4s for head/neck, 9s for shoulders), rolling shoulder stability hold checks, motion dampening for writing/mouse micro-movements, and cooldown logic prevent false alarms.
+- **Writing / Note-Taking Mode:** One-click toggle (`Ctrl+Shift+W` or tray menu) that suppresses uneven shoulder alerts while writing or resting an arm on the desk, while keeping head tilt & forward slouch protection active.
 - **Low-CPU Background & System Tray Mode:** Processes downscaled `640×480` frames at ~15–20 FPS and skips overlay rendering whenever the live preview or dashboard is hidden.
 - **Hardened Local Persistence:** Session metrics, alert counts, and preferences are stored locally under `%LOCALAPPDATA%\AxisGuard` with private user-only ACL permissions.
 
@@ -43,6 +44,7 @@ When the AxisGuard dashboard window is focused:
 | :--- | :--- |
 | `Ctrl + Shift + C` | Start 3-second **Calibrate Good Posture** countdown |
 | `Ctrl + Shift + P` | Toggle **Pause 15 mins / Resume** monitoring |
+| `Ctrl + Shift + W` | Toggle **Writing / Note-Taking Mode** ON/OFF |
 | `Ctrl + Shift + V` | Toggle **Live Webcam Preview** ON/OFF |
 
 ---
@@ -60,6 +62,7 @@ Closing (`×`) or minimizing the dashboard sends AxisGuard smoothly to the Windo
 ### Right-Click Tray Menu
 - **Open Dashboard** *(also triggered by double-clicking the tray icon)*
 - **Calibrate Good Posture**
+- **Writing / Note-Taking Mode** *(checkable toggle to suppress shoulder false positives while writing)*
 - **Pause 15 mins** / **Pause 30 mins**
 - **Resume Monitoring**
 - **Quit** *(cleanly shuts down worker, releases webcam, saves settings, and exits)*
@@ -72,7 +75,8 @@ Closing (`×`) or minimizing the dashboard sends AxisGuard smoothly to the Windo
 2. **Sit Naturally Upright:** Click **Calibrate Good Posture** (`Ctrl+Shift+C`) while looking directly at the center of your study window—don't hold an unnatural rigid pose.
 3. **Re-Calibrate After Hardware Shifts:** If you raise/lower your chair or tilt your laptop lid significantly, run calibration again so your baseline adapts.
 4. **Even Front Lighting:** Avoid strong backlighting behind your chair; soft front screen light gives the most stable landmark tracking.
-5. **Save Battery During Long Sessions:** Toggle **Live Preview** OFF or minimize to the tray once calibrated to skip UI frame drawing while keeping full posture alerts active.
+5. **Use Writing Mode for Desk Notes:** Toggle **Writing / Note-Taking Mode** (`Ctrl+Shift+W` or via the System Tray menu) when writing on paper or leaning on one elbow—head tilt and forward slouch alerts stay active while shoulder alerts are suppressed.
+6. **Save Battery During Long Sessions:** Toggle **Live Preview** OFF or minimize to the tray once calibrated to skip UI frame drawing while keeping full posture alerts active.
 
 ---
 
