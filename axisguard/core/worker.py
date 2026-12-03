@@ -75,6 +75,8 @@ class PostureWorker:
         self._drift_detector = SetupDriftDetector()
 
         self._render_preview = bool(self._config.camera.preview_enabled)
+        self._preview_frames_rendered = 0
+        self._preview_frames_skipped = 0
         self._pending_camera_switch: Optional[int] = None
         self._camera_error = ""
         self._fps_actual = 0.0
@@ -167,6 +169,12 @@ class PostureWorker:
         with self._state_lock:
             return AppConfig.from_dict(self._config.to_dict())
 
+    @property
+    def preview_stats(self) -> tuple[int, int]:
+        """Return ``(rendered_frames, skipped_frames)`` counters for verification."""
+        with self._state_lock:
+            return self._preview_frames_rendered, self._preview_frames_skipped
+
     def _publish_snapshot(self, snapshot: WorkerSnapshot) -> None:
         with self._snapshot_lock:
             self._latest_snapshot = snapshot
@@ -243,9 +251,11 @@ class PostureWorker:
                     self._stop_event.wait(0.25)
                     continue
 
+            # Skip horizontal flip & RGB/PIL conversion when preview is hidden to minimize CPU/RAM
+            mirror_frame = render_preview and cfg.camera.mirror_preview
             try:
                 frame = self._camera.read_processed_frame(
-                    mirror=cfg.camera.mirror_preview,
+                    mirror=mirror_frame,
                     stop_event=self._stop_event,
                 )
             except CameraError as exc:
@@ -258,7 +268,11 @@ class PostureWorker:
                 self._stop_event.wait(0.05)
                 continue
 
-            landmarks = self._landmarker.detect(frame, mirrored=cfg.camera.mirror_preview) if self._landmarker.is_initialized else None
+            landmarks = (
+                self._landmarker.detect(frame, mirrored=mirror_frame)
+                if self._landmarker.is_initialized
+                else None
+            )
             cal_progress = self._calibration.update(landmarks)
 
             if cal_progress.state == CalibrationState.COMPLETED and cal_progress.baseline is not None:
@@ -284,6 +298,11 @@ class PostureWorker:
             if render_preview:
                 annotated = draw_posture_overlay(frame, landmarks, evaluation, cfg.baseline)
                 preview_pil = bgr_to_pil_image(annotated)
+                with self._state_lock:
+                    self._preview_frames_rendered += 1
+            else:
+                with self._state_lock:
+                    self._preview_frames_skipped += 1
 
             frame_counter += 1
             now = time.monotonic()
