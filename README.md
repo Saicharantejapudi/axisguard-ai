@@ -91,6 +91,41 @@ AxisGuard is designed for strict local privacy and defense-in-depth:
 
 ---
 
+## Build & Run Standalone Windows `.exe`
+
+You can package AxisGuard into a standalone Windows application (`dist\AxisGuard\AxisGuard.exe`) that requires no Python installation to run and launches directly from your Start Menu.
+
+### 1. Install Build Dependencies
+```powershell
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements-dev.txt
+```
+
+### 2. Verify Models & Build with PyInstaller
+Run the bundled build script (which SHA-256 verifies the MediaPipe `.task` models before bundling):
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\build_exe.ps1
+```
+Or run the commands manually:
+```powershell
+python .\scripts\download_models.py
+pyinstaller --noconfirm --clean .\axisguard.spec
+```
+
+### 3. Run & Pin to Windows Start Menu
+1. Launch `dist\AxisGuard\AxisGuard.exe` (optionally pass `--minimized` to start directly in the system tray).
+2. To add AxisGuard to your Windows Start Menu:
+   - Right-click `dist\AxisGuard\AxisGuard.exe` -> **Create shortcut** (or **Pin to Start**).
+   - Move the shortcut into `%APPDATA%\Microsoft\Windows\Start Menu\Programs\` so pressing the Windows key and typing **AxisGuard** launches it immediately.
+3. Optional: enable **Launch on Windows Startup** inside the System Preferences card (writes a quoted `HKCU\...\Run` entry with `--minimized` without needing admin rights).
+
+### Troubleshooting
+- **Webcam Busy / Unavailable:** Close other apps actively using the camera (Zoom, Teams, OBS, Browser tabs) and switch devices using the **Webcam Device** dropdown.
+- **Model Integrity Error:** Delete any partially downloaded file in `models\` or `%LOCALAPPDATA%\AxisGuard\models\` and run `python .\scripts\download_models.py` to fetch a clean verified copy.
+- **Logs Location:** Diagnostic logs (username-redacted, rotating 2 MB cap) are saved in `%LOCALAPPDATA%\AxisGuard\logs\axisguard.log`.
+
+---
+
 ## Project Structure
 
 ```text
