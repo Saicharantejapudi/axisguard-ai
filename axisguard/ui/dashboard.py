@@ -42,6 +42,7 @@ class AxisGuardDashboard(ctk.CTk):
         self.config_manager = config_manager or ConfigManager()
         self.config: AppConfig = self.config_manager.load()
         self._preview_toggle_cb: Optional[Callable[[bool], None]] = None
+        self._config_changed_cb: Optional[Callable[[AppConfig], None]] = None
         self._current_ctk_image: Optional[ctk.CTkImage] = None
 
         self.title(f"{__app_name__} v{__version__}")
@@ -217,6 +218,202 @@ class AxisGuardDashboard(ctk.CTk):
             anchor="w",
         )
         self.issue_hint_label.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 12))
+
+        self._build_sensitivity_card(row=2)
+        self._build_alerts_card(row=3)
+
+    def _add_slider_row(
+        self,
+        parent: ctk.CTkFrame,
+        row: int,
+        title: str,
+        from_: float,
+        to: float,
+        steps: int,
+        initial: float,
+        formatter: Callable[[float], str],
+        on_change: Callable[[float], None],
+    ) -> tuple[ctk.CTkSlider, ctk.CTkLabel]:
+        header = ctk.CTkFrame(parent, fg_color="transparent")
+        header.grid(row=row * 2, column=0, sticky="ew", padx=12, pady=(8, 2))
+        header.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(header, text=title, font=FONT_SMALL, text_color=PALETTE.text_primary).grid(
+            row=0, column=0, sticky="w"
+        )
+        val_label = ctk.CTkLabel(
+            header, text=formatter(initial), font=FONT_SMALL, text_color=PALETTE.accent_cyan
+        )
+        val_label.grid(row=0, column=1, sticky="e")
+
+        def _handle(val: float) -> None:
+            val_label.configure(text=formatter(val))
+            on_change(float(val))
+            self._emit_config_changed()
+
+        slider = ctk.CTkSlider(
+            parent,
+            from_=from_,
+            to=to,
+            number_of_steps=steps,
+            progress_color=PALETTE.accent_blue,
+            button_color=PALETTE.text_primary,
+            button_hover_color=PALETTE.accent_cyan,
+            command=_handle,
+        )
+        slider.set(initial)
+        slider.grid(row=row * 2 + 1, column=0, sticky="ew", padx=12, pady=(0, 4))
+        return slider, val_label
+
+    def _build_sensitivity_card(self, row: int) -> None:
+        card = ctk.CTkFrame(
+            self.right_panel,
+            fg_color=PALETTE.bg_card,
+            border_color=PALETTE.border_subtle,
+            border_width=1,
+            corner_radius=12,
+        )
+        card.grid(row=row, column=0, sticky="ew", padx=8, pady=(0, 12))
+        card.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            card, text="Detection Sensitivity", font=FONT_SECTION, text_color=PALETTE.text_primary
+        ).grid(row=0, column=0, sticky="w", padx=12, pady=(10, 4))
+
+        inner = ctk.CTkFrame(card, fg_color="transparent")
+        inner.grid(row=1, column=0, sticky="ew", pady=(0, 10))
+        inner.grid_columnconfigure(0, weight=1)
+
+        self.tilt_slider, self.tilt_val_label = self._add_slider_row(
+            inner,
+            0,
+            "Head Tilt Threshold",
+            8.0,
+            25.0,
+            17,
+            self.config.thresholds.head_tilt_deg,
+            lambda v: f"{v:.0f}°",
+            lambda v: setattr(self.config.thresholds, "head_tilt_deg", round(v, 1)),
+        )
+        self.slouch_slider, self.slouch_val_label = self._add_slider_row(
+            inner,
+            1,
+            "Slouch Threshold (lower = stricter)",
+            6.0,
+            35.0,
+            29,
+            self.config.thresholds.slouch_sensitivity * 100.0,
+            lambda v: f"{v:.0f}%",
+            lambda v: setattr(self.config.thresholds, "slouch_sensitivity", round(v / 100.0, 3)),
+        )
+        self.shoulder_slider, self.shoulder_val_label = self._add_slider_row(
+            inner,
+            2,
+            "Shoulder Imbalance Limit",
+            3.0,
+            20.0,
+            17,
+            self.config.thresholds.shoulder_imbalance_threshold * 100.0,
+            lambda v: f"{v:.0f}%",
+            lambda v: setattr(
+                self.config.thresholds, "shoulder_imbalance_threshold", round(v / 100.0, 3)
+            ),
+        )
+        self.delay_slider, self.delay_val_label = self._add_slider_row(
+            inner,
+            3,
+            "Alert Grace Delay",
+            2.0,
+            15.0,
+            13,
+            self.config.thresholds.grace_period_sec,
+            lambda v: f"{v:.0f}s",
+            lambda v: setattr(self.config.thresholds, "grace_period_sec", round(v, 1)),
+        )
+
+    def _build_alerts_card(self, row: int) -> None:
+        card = ctk.CTkFrame(
+            self.right_panel,
+            fg_color=PALETTE.bg_card,
+            border_color=PALETTE.border_subtle,
+            border_width=1,
+            corner_radius=12,
+        )
+        card.grid(row=row, column=0, sticky="ew", padx=8, pady=(0, 12))
+        card.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            card, text="Alert Modes", font=FONT_SECTION, text_color=PALETTE.text_primary
+        ).grid(row=0, column=0, sticky="w", padx=12, pady=(10, 6))
+
+        self.audio_var = ctk.BooleanVar(value=self.config.alerts.audio_enabled)
+        self.toast_var = ctk.BooleanVar(value=self.config.alerts.toast_enabled)
+        self.pill_var = ctk.BooleanVar(value=self.config.alerts.pill_enabled)
+        self.glow_var = ctk.BooleanVar(value=self.config.alerts.edge_glow_enabled)
+
+        toggles = [
+            ("Gentle Audio Chime", self.audio_var, "audio_enabled"),
+            ("Windows Toast Notification", self.toast_var, "toast_enabled"),
+            ("Floating Top Warning Pill", self.pill_var, "pill_enabled"),
+            ("Screen-Edge Glow Indicator", self.glow_var, "edge_glow_enabled"),
+        ]
+        for idx, (label, var, attr) in enumerate(toggles, start=1):
+            sw = ctk.CTkSwitch(
+                card,
+                text=label,
+                variable=var,
+                font=FONT_SMALL,
+                text_color=PALETTE.text_primary,
+                progress_color=PALETTE.accent_blue,
+                command=lambda a=attr, v=var: self._on_alert_toggle(a, bool(v.get())),
+            )
+            sw.grid(row=idx, column=0, sticky="w", padx=12, pady=4)
+
+        vol_frame = ctk.CTkFrame(card, fg_color="transparent")
+        vol_frame.grid(row=len(toggles) + 1, column=0, sticky="ew", pady=(2, 10))
+        vol_frame.grid_columnconfigure(0, weight=1)
+        self.volume_slider, self.volume_val_label = self._add_slider_row(
+            vol_frame,
+            0,
+            "Chime Volume",
+            0.0,
+            100.0,
+            20,
+            self.config.alerts.audio_volume * 100.0,
+            lambda v: f"{v:.0f}%",
+            lambda v: setattr(self.config.alerts, "audio_volume", round(v / 100.0, 2)),
+        )
+
+    def _on_alert_toggle(self, attr: str, value: bool) -> None:
+        setattr(self.config.alerts, attr, value)
+        self._emit_config_changed()
+
+    def set_config_changed_callback(self, callback: Callable[[AppConfig], None]) -> None:
+        self._config_changed_cb = callback
+
+    def _emit_config_changed(self) -> None:
+        if self._config_changed_cb is not None:
+            self._config_changed_cb(self.config)
+
+    def sync_controls_from_config(self) -> None:
+        """Synchronize sliders and alert switches to match ``self.config``."""
+        t = self.config.thresholds
+        a = self.config.alerts
+        self.tilt_slider.set(t.head_tilt_deg)
+        self.tilt_val_label.configure(text=f"{t.head_tilt_deg:.0f}°")
+        self.slouch_slider.set(t.slouch_sensitivity * 100.0)
+        self.slouch_val_label.configure(text=f"{t.slouch_sensitivity * 100.0:.0f}%")
+        self.shoulder_slider.set(t.shoulder_imbalance_threshold * 100.0)
+        self.shoulder_val_label.configure(text=f"{t.shoulder_imbalance_threshold * 100.0:.0f}%")
+        self.delay_slider.set(t.grace_period_sec)
+        self.delay_val_label.configure(text=f"{t.grace_period_sec:.0f}s")
+        self.audio_var.set(a.audio_enabled)
+        self.toast_var.set(a.toast_enabled)
+        self.pill_var.set(a.pill_enabled)
+        self.glow_var.set(a.edge_glow_enabled)
+        self.volume_slider.set(a.audio_volume * 100.0)
+        self.volume_val_label.configure(text=f"{a.audio_volume * 100.0:.0f}%")
+        self.preview_var.set(self.config.camera.preview_enabled)
 
     def set_status(self, state: AlertState, issue: str = "") -> None:
         """Update the live posture status badge color and label."""
