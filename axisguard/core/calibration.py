@@ -9,7 +9,7 @@ import statistics
 import time
 from typing import Callable, Optional
 
-from axisguard.config import BaselineConfig
+from axisguard.config import BaselineConfig, ConfigManager
 from axisguard.core.metrics import (
     compute_face_scale,
     compute_head_roll_deg,
@@ -48,11 +48,13 @@ class CalibrationManager:
         sample_window_sec: float = 1.0,
         min_samples: int = 3,
         clock: Callable[[], float] | None = None,
+        config_manager: ConfigManager | None = None,
     ) -> None:
         self._countdown_sec = max(1.0, float(countdown_sec))
         self._sample_window_sec = min(self._countdown_sec, max(0.3, float(sample_window_sec)))
         self._min_samples = max(1, int(min_samples))
         self._clock = clock or time.monotonic
+        self._config_manager = config_manager
 
         self._state = CalibrationState.IDLE
         self._started_at = 0.0
@@ -160,18 +162,29 @@ class CalibrationManager:
                 baseline=None,
             )
 
-        baseline = BaselineConfig.from_dict(
-            {
-                "calibrated": True,
-                "head_roll_deg": statistics.median(self._roll_samples),
-                "nose_shoulder_ratio": statistics.median(self._ns_samples) if self._ns_samples else 0.38,
-                "face_scale": statistics.median(self._scale_samples),
-                "shoulder_tilt_ratio": statistics.median(self._shoulder_samples)
-                if self._shoulder_samples
-                else 0.0,
-                "calibrated_at": "",
-            }
-        )
+        roll_med = statistics.median(self._roll_samples)
+        ns_med = statistics.median(self._ns_samples) if self._ns_samples else 0.38
+        scale_med = statistics.median(self._scale_samples)
+        sh_med = statistics.median(self._shoulder_samples) if self._shoulder_samples else 0.0
+
+        if self._config_manager is not None:
+            baseline = self._config_manager.update_baseline(
+                head_roll_deg=roll_med,
+                nose_shoulder_ratio=ns_med,
+                face_scale=scale_med,
+                shoulder_tilt_ratio=sh_med,
+            )
+        else:
+            baseline = BaselineConfig.from_dict(
+                {
+                    "calibrated": True,
+                    "head_roll_deg": roll_med,
+                    "nose_shoulder_ratio": ns_med,
+                    "face_scale": scale_med,
+                    "shoulder_tilt_ratio": sh_med,
+                    "calibrated_at": "",
+                }
+            )
         self._result = baseline
         self._state = CalibrationState.COMPLETED
         _log.info(
