@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from typing import Callable, Optional
+
 import customtkinter as ctk
+from PIL import Image
 
 from axisguard import __app_name__, __version__
 from axisguard.alerts.engine import AlertState
@@ -38,6 +41,8 @@ class AxisGuardDashboard(ctk.CTk):
 
         self.config_manager = config_manager or ConfigManager()
         self.config: AppConfig = self.config_manager.load()
+        self._preview_toggle_cb: Optional[Callable[[bool], None]] = None
+        self._current_ctk_image: Optional[ctk.CTkImage] = None
 
         self.title(f"{__app_name__} v{__version__}")
         self.geometry("1040x700")
@@ -129,6 +134,18 @@ class AxisGuardDashboard(ctk.CTk):
             text_color=PALETTE.text_primary,
         ).grid(row=0, column=0, sticky="w")
 
+        self.preview_var = ctk.BooleanVar(value=self.config.camera.preview_enabled)
+        self.preview_switch = ctk.CTkSwitch(
+            top_bar,
+            text="Live Preview",
+            variable=self.preview_var,
+            command=self._on_preview_toggled,
+            font=FONT_SMALL,
+            text_color=PALETTE.text_secondary,
+            progress_color=PALETTE.accent_blue,
+        )
+        self.preview_switch.grid(row=0, column=1, sticky="e")
+
         self.preview_placeholder = ctk.CTkFrame(
             self.left_panel,
             fg_color=PALETTE.bg_card,
@@ -212,6 +229,35 @@ class AxisGuardDashboard(ctk.CTk):
             text=f"Detected: {issue}" if issue else f"Status: {base_text}",
             text_color=fg_color if issue else PALETTE.text_secondary,
         )
+
+    def set_preview_toggle_callback(self, callback: Callable[[bool], None]) -> None:
+        self._preview_toggle_cb = callback
+
+    def _on_preview_toggled(self) -> None:
+        enabled = bool(self.preview_var.get())
+        self.config.camera.preview_enabled = enabled
+        if not enabled:
+            self.clear_preview("Live preview paused — background posture tracking active")
+        if self._preview_toggle_cb is not None:
+            self._preview_toggle_cb(enabled)
+
+    def clear_preview(self, message: str = "Camera preview hidden") -> None:
+        """Clear preview image and display a lightweight status placeholder."""
+        self._current_ctk_image = None
+        self.preview_label.configure(image=None, text=message)
+
+    def update_preview_image(self, pil_image: Image.Image) -> None:
+        """Render a PIL RGB preview image inside the preview frame."""
+        if not self.preview_var.get():
+            return
+        max_w = max(320, self.preview_placeholder.winfo_width() - 24)
+        max_h = max(240, self.preview_placeholder.winfo_height() - 24)
+        aspect = pil_image.width / max(1, pil_image.height)
+        disp_w = min(max_w, int(max_h * aspect))
+        disp_h = max(180, int(disp_w / max(0.1, aspect)))
+        ctk_img = ctk.CTkImage(light_image=pil_image, dark_image=pil_image, size=(disp_w, disp_h))
+        self._current_ctk_image = ctk_img
+        self.preview_label.configure(image=ctk_img, text="")
 
     def update_metric_cards(self, roll_deg: float, slouch_score: float, shoulder_delta: float) -> None:
         """Refresh the live roll, forward slouch, and shoulder balance numeric cards."""
