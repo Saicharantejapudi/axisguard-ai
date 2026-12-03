@@ -10,6 +10,7 @@ from axisguard.config import BaselineConfig, ThresholdConfig
 from axisguard.core.metrics import (
     MetricSmoother,
     MovingAverageFilter,
+    ShoulderStabilityTracker,
     compute_head_roll_deg,
     compute_nose_shoulder_ratio,
     compute_shoulder_imbalance,
@@ -142,3 +143,82 @@ def test_evaluate_posture_adapts_to_personal_baseline() -> None:
     ev_bad = evaluate_posture(severe_left, baseline, thresholds, smoother=smoother)
     assert ev_bad.is_bad_posture
     assert ev_bad.primary_issue == "Head Tilted Left"
+
+
+def test_shoulder_stability_ignores_transient_and_oscillating_motion() -> None:
+    now = [10.0]
+    tracker = ShoulderStabilityTracker(clock=lambda: now[0], min_samples=5, max_step_jitter=0.015)
+
+    # Brief 1.0s spike (< 2.5s window) should NOT be sustained
+    for _ in range(5):
+        sustained, dampened = tracker.observe(0.18, threshold=0.14, hold_window_sec=2.5, motion_dampening=True)
+        now[0] += 0.2
+        assert not sustained
+        assert not dampened
+
+    # Oscillating handwriting/mouse arm jitter above threshold must be dampened
+    tracker.reset()
+    oscillating = [0.16, 0.20, 0.15, 0.21, 0.16, 0.22, 0.15, 0.21]
+    last_sustained, last_dampened = False, False
+    for val in oscillating:
+        last_sustained, last_dampened = tracker.observe(
+            val, threshold=0.14, hold_window_sec=2.0, motion_dampening=True
+        )
+        now[0] += 0.3
+    assert last_sustained is False
+    assert last_dampened is True
+
+    # Steady continuous asymmetry held >2.0s triggers sustained alert
+    tracker.reset()
+    for _ in range(8):
+        last_sustained, last_dampened = tracker.observe(
+            0.19, threshold=0.14, hold_window_sec=2.0, motion_dampening=True
+        )
+        now[0] += 0.3
+    assert last_sustained is True
+    assert last_dampened is False
+
+
+def test_writing_mode_suppresses_shoulders_while_preserving_head_tilt_and_slouch() -> None:
+    baseline = BaselineConfig(
+        calibrated=True,
+        head_roll_deg=0.0,
+        nose_shoulder_ratio=0.60,
+        face_scale=0.22,
+        shoulder_tilt_ratio=0.0,
+    )
+    thresholds = ThresholdConfig(
+        head_tilt_deg=12.0,
+        slouch_sensitivity=0.15,
+        shoulder_imbalance_threshold=0.14,
+        writing_mode=True,
+        writing_mode_slouch_relax=0.06,
+    )
+    smoother = MetricSmoother(window_size=1)
+
+    # Uneven shoulders while writing/mousing must be dampened in Writing Mode
+    uneven_writing = make_landmarks(
+        left_shoulder=(0.30, 0.69, 0.95),
+        right_shoulder=(0.70, 0.58, 0.95),  # delta = 0.11 / 0.40 = 0.275 > 0.14
+    )
+    ev = evaluate_posture(uneven_writing, baseline, thresholds, smoother=smoother)
+    assert ev.writing_mode is True
+    assert ev.shoulder_dampened is True
+    assert ev.shoulder_sustained is False
+    assert not ev.is_bad_posture
+
+    # Slight downward look at notes (~18% slouch <= 15% + 6% = 21%) stays comfortable
+    mild_look_down = make_landmarks(nose=(0.50, 0.405))  # (0.60-0.405)/0.40 = 0.4875 -> ~18.75% drop
+    ev_mild = evaluate_posture(mild_look_down, baseline, thresholds, smoother=smoother)
+    assert not ev_mild.is_bad_posture
+
+    # Head tilt still triggers immediately in Writing Mode
+    tilted_writing = make_landmarks(
+        left_eye=(0.45, 0.335),
+        right_eye=(0.55, 0.30),
+        left_shoulder=(0.30, 0.69, 0.95),
+        right_shoulder=(0.70, 0.58, 0.95),
+    )
+    ev_tilt = evaluate_posture(tilted_writing, baseline, thresholds, smoother=smoother)
+    assert ev_tilt.is_bad_posture
+    assert ev_tilt.primary_issue == "Head Tilted Left"

@@ -149,3 +149,37 @@ def test_toast_payload_sanitizes_powershell_and_xml_metacharacters() -> None:
     notifier.close()
     assert len(sent) == 1
     assert "$" not in sent[0][1]
+
+
+def test_shoulder_grace_period_is_independent_from_head_tilt() -> None:
+    clk = FakeClock()
+    engine = AlertEngine(clock=clk)
+    th = ThresholdConfig(grace_period_sec=4.0, shoulder_grace_period_sec=9.0, alert_cooldown_sec=10.0)
+
+    shoulder_eval = _eval(True, "Shoulder Imbalance (Sustained)")
+    engine.update(shoulder_eval, th)
+
+    # At 5.0s: head tilt would alert (>4s), but shoulders remain in grace period (<9s)
+    clk.advance(5.0)
+    mid = engine.update(shoulder_eval, th)
+    assert mid.state == AlertState.GRACE_PERIOD
+    assert mid.grace_remaining_sec == pytest.approx(4.0, abs=1e-6)
+    assert not mid.trigger_notification
+
+    # At 9.2s: sustained shoulder imbalance triggers alert
+    clk.advance(4.2)
+    alert = engine.update(shoulder_eval, th)
+    assert alert.state == AlertState.ALERTING
+    assert alert.issue == "Shoulder Imbalance (Sustained)"
+    assert alert.trigger_notification is True
+
+
+def test_v1_schema_migrates_old_shoulder_default_safely(tmp_path: Path) -> None:
+    cfg_path = tmp_path / "settings.json"
+    cfg_path.write_text(
+        '{"schema_version": 1, "thresholds": {"shoulder_imbalance_threshold": 0.08}}',
+        encoding="utf-8",
+    )
+    loaded = ConfigManager(cfg_path).load()
+    assert loaded.thresholds.shoulder_imbalance_threshold == pytest.approx(0.14)
+    assert loaded.thresholds.shoulder_grace_period_sec == pytest.approx(9.0)
