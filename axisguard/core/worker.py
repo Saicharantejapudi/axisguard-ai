@@ -18,7 +18,12 @@ from axisguard.core.calibration import (
     CalibrationState,
     SetupDriftDetector,
 )
-from axisguard.core.metrics import MetricSmoother, PostureEvaluation, evaluate_posture
+from axisguard.core.metrics import (
+    MetricSmoother,
+    PostureEvaluation,
+    ShoulderStabilityTracker,
+    evaluate_posture,
+)
 from axisguard.logger import get_logger
 from axisguard.ui.preview import bgr_to_pil_image, draw_posture_overlay
 from axisguard.vision.camera import CameraCapture, CameraError
@@ -72,6 +77,7 @@ class PostureWorker:
         self._calibration = calibration_manager or CalibrationManager(config_manager=config_manager)
         self._session_tracker = session_tracker or SessionTracker()
         self._smoother = MetricSmoother(window_size=self._config.smoothing_window)
+        self._shoulder_tracker = ShoulderStabilityTracker()
         self._drift_detector = SetupDriftDetector()
 
         self._render_preview = bool(self._config.camera.preview_enabled)
@@ -145,7 +151,15 @@ class PostureWorker:
             if self._alert_engine.is_paused:
                 self._alert_engine.resume()
             self._drift_detector.reset()
+            self._shoulder_tracker.reset()
             self._calibration.recalibrate(smoother=self._smoother)
+
+    def set_writing_mode(self, enabled: bool) -> None:
+        """Toggle Writing / Note-Taking Mode immediately on the worker thread."""
+        with self._state_lock:
+            self._config.thresholds.writing_mode = bool(enabled)
+            self._shoulder_tracker.reset()
+            self._alert_engine.reset()
 
     def pause(self, duration_sec: Optional[float] = None) -> None:
         """Pause monitoring and release webcam hardware immediately for privacy."""
@@ -159,6 +173,7 @@ class PostureWorker:
         with self._state_lock:
             self._alert_engine.resume()
             self._smoother.reset()
+            self._shoulder_tracker.reset()
 
     def get_snapshot(self) -> WorkerSnapshot:
         """Return the latest immutable worker snapshot without blocking."""
@@ -299,6 +314,7 @@ class PostureWorker:
                 self._missing_landmark_frames += 1
                 if self._missing_landmark_frames >= 10:
                     self._smoother.reset()
+                    self._shoulder_tracker.reset()
                     self._drift_detector.reset()
             else:
                 self._missing_landmark_frames = 0
@@ -309,6 +325,7 @@ class PostureWorker:
                     self._config.baseline = cal_progress.baseline
                     cfg = self._config
                     self._smoother.reset()
+                    self._shoulder_tracker.reset()
 
             evaluation: Optional[PostureEvaluation] = None
             if landmarks is not None:
@@ -317,6 +334,7 @@ class PostureWorker:
                     cfg.baseline,
                     cfg.thresholds,
                     smoother=self._smoother,
+                    shoulder_tracker=self._shoulder_tracker,
                 )
 
             drift_suggested = self._drift_detector.observe(landmarks, cfg.baseline)
