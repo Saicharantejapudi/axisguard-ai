@@ -1,8 +1,17 @@
 # -*- mode: python ; coding: utf-8 -*-
 """PyInstaller spec file for building standalone Windows executable of AxisGuard."""
 
+import os
 from pathlib import Path
+import sys
 from PyInstaller.utils.hooks import collect_all, collect_data_files
+
+# Fix Python 3.13 Windows venv Tcl/Tk discovery so PyInstaller bundles tkinter/_tkinter
+_tcl_root = Path(sys.base_prefix) / "tcl"
+if (_tcl_root / "tcl8.6").is_dir():
+    os.environ.setdefault("TCL_LIBRARY", str(_tcl_root / "tcl8.6"))
+if (_tcl_root / "tk8.6").is_dir():
+    os.environ.setdefault("TK_LIBRARY", str(_tcl_root / "tk8.6"))
 
 project_root = Path(SPECPATH)
 

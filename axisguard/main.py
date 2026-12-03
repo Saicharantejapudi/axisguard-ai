@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import argparse
 import atexit
+import os
 from pathlib import Path
 import sys
+import threading
 from typing import Optional
 
 from axisguard import __app_name__, __version__
@@ -237,11 +239,16 @@ class AxisGuardApp:
     def run(self) -> int:
         """Start tray, worker thread, and Tkinter event loop."""
         atexit.register(self.shutdown)
-        try:
-            cameras = CameraCapture.enumerate_cameras(max_index=3)
-            self.dashboard.update_camera_choices(cameras)
-        except Exception:
-            pass
+
+        def _probe_cameras() -> None:
+            try:
+                cameras = CameraCapture.enumerate_cameras(max_index=3)
+                if not self._shutting_down:
+                    self.dashboard.after(0, lambda: self.dashboard.update_camera_choices(cameras))
+            except Exception:
+                pass
+
+        threading.Thread(target=_probe_cameras, name="axisguard-cam-probe", daemon=True).start()
 
         self.tray.start()
         self.worker.start()
@@ -289,6 +296,10 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     """Launch the AxisGuard desktop application."""
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
     args = parse_args(argv if argv is not None else sys.argv[1:])
     app = AxisGuardApp(start_minimized=args.minimized)
     return app.run()
