@@ -1,9 +1,10 @@
-"""System tray icon controller with dynamic posture status colors."""
+"""System tray icon controller with dynamic status colors and right-click menu."""
 
 from __future__ import annotations
 
+import queue
 import threading
-from typing import Optional
+from typing import Any, Callable, Optional
 
 from PIL import Image, ImageDraw
 import pystray
@@ -14,11 +15,11 @@ from axisguard.logger import get_logger
 _log = get_logger("ui.tray")
 
 _STATE_RGB: dict[AlertState, tuple[int, int, int]] = {
-    AlertState.GOOD: (16, 185, 129),        # Green
-    AlertState.GRACE_PERIOD: (245, 158, 11),  # Yellow / Amber
-    AlertState.ALERTING: (239, 68, 68),     # Red
-    AlertState.PAUSED: (100, 116, 139),     # Gray
-    AlertState.NO_SUBJECT: (100, 116, 139), # Gray
+    AlertState.GOOD: (16, 185, 129),
+    AlertState.GRACE_PERIOD: (245, 158, 11),
+    AlertState.ALERTING: (239, 68, 68),
+    AlertState.PAUSED: (100, 116, 139),
+    AlertState.NO_SUBJECT: (100, 116, 139),
 }
 
 _STATE_TITLES: dict[AlertState, str] = {
@@ -37,9 +38,13 @@ def create_tray_icon_image(state: AlertState, size: int = 64) -> Image.Image:
     draw = ImageDraw.Draw(img)
 
     pad = max(2, size // 16)
-    draw.ellipse((pad, pad, size - pad, size - pad), fill=(15, 20, 30, 255), outline=accent, width=max(3, size // 10))
+    draw.ellipse(
+        (pad, pad, size - pad, size - pad),
+        fill=(15, 20, 30, 255),
+        outline=accent,
+        width=max(3, size // 10),
+    )
 
-    # Central vertical posture spine + horizontal shoulder crossbar ("Axis" glyph)
     cx = size // 2
     cy = size // 2
     top_y = int(size * 0.25)
@@ -53,17 +58,73 @@ def create_tray_icon_image(state: AlertState, size: int = 64) -> Image.Image:
 
 
 class SystemTrayController:
-    """Manages the Windows system tray icon and dynamic status color updates."""
+    """Manages the Windows system tray icon, menu actions, and status updates."""
 
-    def __init__(self) -> None:
+    def __init__(self, on_action: Optional[Callable[[str, Any], None]] = None) -> None:
         self._lock = threading.Lock()
         self._state = AlertState.PAUSED
+        self._is_paused = False
         self._last_title = _STATE_TITLES[AlertState.PAUSED]
         self._icon: Optional[pystray.Icon] = None
         self._started = False
+        self._on_action = on_action
+        self._action_queue: queue.SimpleQueue[tuple[str, Any]] = queue.SimpleQueue()
         self._cached_icons: dict[AlertState, Image.Image] = {
             st: create_tray_icon_image(st, 64) for st in AlertState
         }
+
+    def _enqueue(self, action: str, payload: Any = None) -> None:
+        self._action_queue.put((action, payload))
+        if self._on_action is not None:
+            try:
+                self._on_action(action, payload)
+            except Exception as exc:
+                _log.warning("Tray action callback error (%s): %s", action, exc)
+
+    def drain_actions(self) -> list[tuple[str, Any]]:
+        """Drain queued tray actions on the UI thread."""
+        actions: list[tuple[str, Any]] = []
+        while True:
+            try:
+                actions.append(self._action_queue.get_nowait())
+            except queue.Empty:
+                break
+        return actions
+
+    def build_menu(self) -> pystray.Menu:
+        """Construct the pystray right-click menu."""
+        return pystray.Menu(
+            pystray.MenuItem(
+                "Open Dashboard",
+                lambda icon, item: self._enqueue("open_dashboard"),
+                default=True,
+            ),
+            pystray.MenuItem(
+                "Calibrate Good Posture",
+                lambda icon, item: self._enqueue("calibrate"),
+            ),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem(
+                "Pause 15 mins",
+                lambda icon, item: self._enqueue("pause", 15 * 60),
+                enabled=lambda item: not self._is_paused,
+            ),
+            pystray.MenuItem(
+                "Pause 30 mins",
+                lambda icon, item: self._enqueue("pause", 30 * 60),
+                enabled=lambda item: not self._is_paused,
+            ),
+            pystray.MenuItem(
+                "Resume Monitoring",
+                lambda icon, item: self._enqueue("resume"),
+                enabled=lambda item: self._is_paused,
+            ),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem(
+                "Quit",
+                lambda icon, item: self._enqueue("quit"),
+            ),
+        )
 
     def start(self) -> None:
         """Start the system tray icon asynchronously."""
@@ -75,27 +136,37 @@ class SystemTrayController:
                     name="AxisGuard",
                     icon=self._cached_icons[self._state],
                     title=self._last_title,
+                    menu=self.build_menu(),
                 )
                 self._icon.run_detached()
                 self._started = True
-                _log.info("Started system tray icon")
+                _log.info("Started system tray icon with menu")
             except Exception as exc:
                 _log.warning("Unable to initialize system tray icon: %s", exc)
                 self._icon = None
                 self._started = False
 
     def set_status(self, state: AlertState, issue: str = "") -> None:
-        """Update tray icon color and hover tooltip only when state changes."""
-        title = f"AxisGuard — {issue}" if issue and state in (AlertState.GRACE_PERIOD, AlertState.ALERTING) else _STATE_TITLES.get(state, "AxisGuard")
+        """Update tray icon color, pause state, and hover tooltip when state changes."""
+        paused_now = state == AlertState.PAUSED
+        title = (
+            f"AxisGuard — {issue}"
+            if issue and state in (AlertState.GRACE_PERIOD, AlertState.ALERTING)
+            else _STATE_TITLES.get(state, "AxisGuard")
+        )
         with self._lock:
-            if state == self._state and title == self._last_title:
+            pause_changed = paused_now != self._is_paused
+            if state == self._state and title == self._last_title and not pause_changed:
                 return
             self._state = state
+            self._is_paused = paused_now
             self._last_title = title
             if self._icon is not None and self._started:
                 try:
                     self._icon.icon = self._cached_icons.get(state, self._cached_icons[AlertState.PAUSED])
                     self._icon.title = title[:120]
+                    if pause_changed:
+                        self._icon.update_menu()
                 except Exception:
                     pass
 
