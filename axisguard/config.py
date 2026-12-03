@@ -19,7 +19,7 @@ from axisguard.security import (
     read_bounded_json,
 )
 
-CONFIG_SCHEMA_VERSION = 1
+CONFIG_SCHEMA_VERSION = 2
 
 
 def get_resource_root() -> Path:
@@ -54,23 +54,48 @@ class ThresholdConfig:
 
     head_tilt_deg: float = 12.0
     slouch_sensitivity: float = 0.15
-    shoulder_imbalance_threshold: float = 0.08
+    shoulder_imbalance_threshold: float = 0.14
     grace_period_sec: float = 4.0
+    shoulder_grace_period_sec: float = 9.0
+    shoulder_hold_window_sec: float = 2.5
+    shoulder_motion_dampening: bool = True
+    writing_mode: bool = False
+    writing_mode_slouch_relax: float = 0.06
     alert_cooldown_sec: float = 12.0
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> ThresholdConfig:
+    def from_dict(cls, data: dict[str, Any], schema_version: int = CONFIG_SCHEMA_VERSION) -> ThresholdConfig:
         defaults = cls()
+        raw_shoulder = data.get("shoulder_imbalance_threshold")
+        # Upgrade untouched v1.0.0 default (0.08) to v1.0.1 default (0.14) cleanly
+        if schema_version < 2 and raw_shoulder == 0.08:
+            raw_shoulder = defaults.shoulder_imbalance_threshold
+
         return cls(
             head_tilt_deg=clamp_finite_float(data.get("head_tilt_deg"), defaults.head_tilt_deg, 8.0, 25.0),
             slouch_sensitivity=clamp_finite_float(
                 data.get("slouch_sensitivity"), defaults.slouch_sensitivity, 0.06, 0.35
             ),
             shoulder_imbalance_threshold=clamp_finite_float(
-                data.get("shoulder_imbalance_threshold"), defaults.shoulder_imbalance_threshold, 0.03, 0.20
+                raw_shoulder, defaults.shoulder_imbalance_threshold, 0.05, 0.30
             ),
             grace_period_sec=clamp_finite_float(
                 data.get("grace_period_sec"), defaults.grace_period_sec, 2.0, 15.0
+            ),
+            shoulder_grace_period_sec=clamp_finite_float(
+                data.get("shoulder_grace_period_sec"), defaults.shoulder_grace_period_sec, 3.0, 25.0
+            ),
+            shoulder_hold_window_sec=clamp_finite_float(
+                data.get("shoulder_hold_window_sec"), defaults.shoulder_hold_window_sec, 1.0, 6.0
+            ),
+            shoulder_motion_dampening=data.get("shoulder_motion_dampening")
+            if isinstance(data.get("shoulder_motion_dampening"), bool)
+            else defaults.shoulder_motion_dampening,
+            writing_mode=data.get("writing_mode")
+            if isinstance(data.get("writing_mode"), bool)
+            else defaults.writing_mode,
+            writing_mode_slouch_relax=clamp_finite_float(
+                data.get("writing_mode_slouch_relax"), defaults.writing_mode_slouch_relax, 0.0, 0.15
             ),
             alert_cooldown_sec=clamp_finite_float(
                 data.get("alert_cooldown_sec"), defaults.alert_cooldown_sec, 3.0, 60.0
@@ -183,13 +208,15 @@ class AppConfig:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> AppConfig:
         defaults = cls()
+        raw_schema = data.get("schema_version")
+        schema_ver = raw_schema if isinstance(raw_schema, int) and not isinstance(raw_schema, bool) else 1
         t_raw = data.get("thresholds") if isinstance(data.get("thresholds"), dict) else {}
         a_raw = data.get("alerts") if isinstance(data.get("alerts"), dict) else {}
         c_raw = data.get("camera") if isinstance(data.get("camera"), dict) else {}
         b_raw = data.get("baseline") if isinstance(data.get("baseline"), dict) else {}
         return cls(
             schema_version=CONFIG_SCHEMA_VERSION,
-            thresholds=ThresholdConfig.from_dict(t_raw),
+            thresholds=ThresholdConfig.from_dict(t_raw, schema_version=schema_ver),
             alerts=AlertConfig.from_dict(a_raw),
             camera=CameraConfig.from_dict(c_raw),
             baseline=BaselineConfig.from_dict(b_raw),
