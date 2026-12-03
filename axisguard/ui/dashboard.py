@@ -9,7 +9,7 @@ from PIL import Image
 
 from axisguard import __app_name__, __version__
 from axisguard.alerts.engine import AlertState
-from axisguard.config import AppConfig, ConfigManager
+from axisguard.config import AppConfig, ConfigManager, get_resource_root
 from axisguard.core.calibration import CalibrationProgress, CalibrationState
 from axisguard.ui.theme import (
     FONT_BADGE,
@@ -48,8 +48,15 @@ class AxisGuardDashboard(ctk.CTk):
         self._toggle_pause_cb: Optional[Callable[[], None]] = None
         self._reset_cb: Optional[Callable[[], None]] = None
         self._camera_change_cb: Optional[Callable[[int], None]] = None
+        self._quit_cb: Optional[Callable[[], None]] = None
         self._is_paused_ui = False
+        self._is_hidden_to_tray = False
+        self._quitting = False
         self._current_ctk_image: Optional[ctk.CTkImage] = None
+
+        self._apply_window_icon()
+        self.protocol("WM_DELETE_WINDOW", self._on_window_close_requested)
+        self.bind("<Unmap>", self._on_window_unmap)
 
         self.title(f"{__app_name__} v{__version__}")
         self.geometry("1040x700")
@@ -503,6 +510,68 @@ class AxisGuardDashboard(ctk.CTk):
         self._toggle_pause_cb = on_toggle_pause
         self._reset_cb = on_reset
         self._camera_change_cb = on_camera_change
+
+    def set_quit_callback(self, callback: Callable[[], None]) -> None:
+        self._quit_cb = callback
+
+    @property
+    def is_window_visible(self) -> bool:
+        try:
+            return (not self._is_hidden_to_tray) and (self.state() == "normal")
+        except Exception:
+            return not self._is_hidden_to_tray
+
+    def _apply_window_icon(self) -> None:
+        ico_path = get_resource_root() / "assets" / "axisguard.ico"
+        if ico_path.is_file() and not ico_path.is_symlink():
+            try:
+                self.iconbitmap(str(ico_path))
+            except Exception:
+                pass
+
+    def _on_window_close_requested(self) -> None:
+        if self.config.minimize_to_tray and not self._quitting:
+            self.hide_to_tray()
+        else:
+            self.request_quit()
+
+    def _on_window_unmap(self, event: object) -> None:
+        if getattr(event, "widget", None) is not self:
+            return
+        if self.config.minimize_to_tray and not self._quitting:
+            try:
+                if self.state() == "iconic":
+                    self.after_idle(self.hide_to_tray)
+            except Exception:
+                pass
+
+    def hide_to_tray(self) -> None:
+        """Hide dashboard window to the Windows System Tray while keeping monitoring active."""
+        self._is_hidden_to_tray = True
+        self.clear_preview("Minimized to System Tray")
+        self.withdraw()
+
+    def show_from_tray(self) -> None:
+        """Restore and raise dashboard window from the System Tray."""
+        self._is_hidden_to_tray = False
+        self.deiconify()
+        try:
+            self.state("normal")
+        except Exception:
+            pass
+        self.lift()
+        try:
+            self.focus_force()
+        except Exception:
+            pass
+
+    def request_quit(self) -> None:
+        """Perform full application shutdown rather than hiding to tray."""
+        self._quitting = True
+        if self._quit_cb is not None:
+            self._quit_cb()
+        else:
+            self.destroy()
 
     def _handle_calibrate_click(self) -> None:
         if self._calibrate_cb is not None:
