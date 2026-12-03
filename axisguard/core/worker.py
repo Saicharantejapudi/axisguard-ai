@@ -77,6 +77,7 @@ class PostureWorker:
         self._render_preview = bool(self._config.camera.preview_enabled)
         self._preview_frames_rendered = 0
         self._preview_frames_skipped = 0
+        self._missing_landmark_frames = 0
         self._pending_camera_switch: Optional[int] = None
         self._camera_error = ""
         self._fps_actual = 0.0
@@ -260,7 +261,23 @@ class PostureWorker:
                 )
             except CameraError as exc:
                 self._camera_error = str(exc)
-                frame = None
+                self._smoother.reset()
+                decision = self._alert_engine.update(None, cfg.thresholds)
+                session = self._session_tracker.observe(decision)
+                self._publish_snapshot(
+                    WorkerSnapshot(
+                        decision=decision,
+                        evaluation=None,
+                        calibration=self._calibration.status(),
+                        drift_suggested=False,
+                        camera_error=self._camera_error,
+                        preview_image=None,
+                        fps=0.0,
+                        session=session,
+                    )
+                )
+                self._stop_event.wait(0.15)
+                continue
 
             if self._stop_event.is_set():
                 break
@@ -268,11 +285,23 @@ class PostureWorker:
                 self._stop_event.wait(0.05)
                 continue
 
-            landmarks = (
-                self._landmarker.detect(frame, mirrored=mirror_frame)
-                if self._landmarker.is_initialized
-                else None
-            )
+            try:
+                landmarks = (
+                    self._landmarker.detect(frame, mirrored=mirror_frame)
+                    if self._landmarker.is_initialized
+                    else None
+                )
+            except Exception as exc:
+                _log.warning("Landmark detection frame error: %s", exc)
+                landmarks = None
+
+            if landmarks is None:
+                self._missing_landmark_frames += 1
+                if self._missing_landmark_frames >= 10:
+                    self._smoother.reset()
+                    self._drift_detector.reset()
+            else:
+                self._missing_landmark_frames = 0
             cal_progress = self._calibration.update(landmarks)
 
             if cal_progress.state == CalibrationState.COMPLETED and cal_progress.baseline is not None:
