@@ -43,6 +43,7 @@ class AlertEngine:
         self._paused_until: Optional[float] = None
         self._active_issue = ""
         self._episode_counted = False
+        self._last_notified_at: Optional[float] = None
 
     @property
     def state(self) -> AlertState:
@@ -72,11 +73,13 @@ class AlertEngine:
         self._episode_counted = False
         self._state = AlertState.GOOD
 
-    def reset(self) -> None:
+    def reset(self, clear_cooldown: bool = False) -> None:
         """Reset transient timers without changing pause state."""
         self._bad_since = None
         self._active_issue = ""
         self._episode_counted = False
+        if clear_cooldown:
+            self._last_notified_at = None
         if not self._paused:
             self._state = AlertState.GOOD
 
@@ -155,11 +158,20 @@ class AlertEngine:
         self._state = AlertState.ALERTING
         new_episode = not self._episode_counted
         self._episode_counted = True
+
+        cooldown_sec = max(3.0, float(thresholds.alert_cooldown_sec))
+        cooldown_elapsed = (
+            self._last_notified_at is None or (now - self._last_notified_at) >= cooldown_sec
+        )
+        should_notify = cooldown_elapsed
+        if should_notify:
+            self._last_notified_at = now
+
         return AlertDecision(
             state=AlertState.ALERTING,
             issue=self._active_issue,
             bad_duration_sec=bad_duration,
             grace_remaining_sec=0.0,
-            trigger_notification=new_episode,
+            trigger_notification=should_notify,
             new_alert_episode=new_episode,
         )
