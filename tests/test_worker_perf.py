@@ -71,13 +71,20 @@ def test_preview_overlay_and_flip_skipped_when_hidden(tmp_path: Path, monkeypatc
     w = PostureWorker(cm, camera=cam, landmarker=_StubLM())
     w.set_render_preview(False)
     w.start()
-    time.sleep(0.15)
-    snap = w.get_snapshot()
-    w.stop()
+    try:
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            _, skipped_now = w.preview_stats
+            if skipped_now >= 3:
+                break
+            time.sleep(0.02)
+        snap = w.get_snapshot()
+    finally:
+        w.stop()
 
     rendered, skipped = w.preview_stats
     assert draw_calls == 0
     assert rendered == 0
-    assert skipped > 0
+    assert skipped >= 3
     assert snap.preview_image is None
     assert all(m is False for m in cam.mirrors)

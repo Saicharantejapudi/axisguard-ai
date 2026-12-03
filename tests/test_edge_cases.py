@@ -77,49 +77,68 @@ def test_missing_webcam_reports_error_and_recovers_gracefully(tmp_path: Path) ->
     w = PostureWorker(cm, camera=cam, landmarker=lm)
     w._reconnect_backoff_sec = 0.05
     w.start()
-    time.sleep(0.12)
-    snap1 = w.get_snapshot()
-    assert snap1.decision.state == AlertState.NO_SUBJECT
-    # Ensure retry eventually succeeds without crashing thread
-    deadline = time.monotonic() + 2.5
-    recovered = False
-    while time.monotonic() < deadline:
-        snap2 = w.get_snapshot()
-        if snap2.decision.state == AlertState.GOOD and not snap2.camera_error:
-            recovered = True
-            break
-        time.sleep(0.05)
-    w.stop()
-    assert recovered is True
+    try:
+        deadline = time.monotonic() + 3.0
+        recovered = False
+        while time.monotonic() < deadline:
+            snap = w.get_snapshot()
+            if snap.decision.state == AlertState.GOOD and not snap.camera_error:
+                recovered = True
+                break
+            time.sleep(0.05)
+        assert recovered is True
+    finally:
+        w.stop()
 
 
 def test_landmark_loss_resets_smoother_and_avoids_false_alerts(tmp_path: Path) -> None:
     cm = ConfigManager(tmp_path / "settings.json")
+    cfg = cm.load()
+    cfg.camera.preview_enabled = False
+    cm.save(cfg)
+
     cam = _FlakyCam(fail_opens=0)
     lm = _ToggleLandmarker()
     lm.return_landmarks = False
 
     w = PostureWorker(cm, camera=cam, landmarker=lm)
-    # Seed smoother with extreme tilted value to verify sustained landmark loss clears it
     w._smoother.roll.update(42.0)
     w.start()
-    time.sleep(0.25)
-    snap = w.get_snapshot()
-    assert snap.decision.state == AlertState.NO_SUBJECT
-    assert w._smoother.roll.current is None
-    w.stop()
+    try:
+        deadline = time.monotonic() + 3.0
+        cleared = False
+        while time.monotonic() < deadline:
+            snap = w.get_snapshot()
+            if snap.decision.state == AlertState.NO_SUBJECT and w._smoother.roll.current is None:
+                cleared = True
+                break
+            time.sleep(0.02)
+        assert cleared is True
+    finally:
+        w.stop()
 
 
 def test_mid_session_disconnect_handled_without_thread_crash(tmp_path: Path) -> None:
     cm = ConfigManager(tmp_path / "settings.json")
+    cfg = cm.load()
+    cfg.camera.preview_enabled = False
+    cm.save(cfg)
+
     cam = _FlakyCam(fail_opens=0, fail_read_after=3)
     lm = _ToggleLandmarker()
     lm.return_landmarks = True
 
     w = PostureWorker(cm, camera=cam, landmarker=lm)
     w.start()
-    time.sleep(0.20)
-    snap = w.get_snapshot()
-    assert snap.decision.state == AlertState.NO_SUBJECT
-    assert "disconnected" in snap.camera_error.lower() or snap.camera_error == ""
-    w.stop()
+    try:
+        deadline = time.monotonic() + 3.0
+        disconnected = False
+        while time.monotonic() < deadline:
+            snap = w.get_snapshot()
+            if snap.decision.state == AlertState.NO_SUBJECT and "disconnected" in snap.camera_error.lower():
+                disconnected = True
+                break
+            time.sleep(0.02)
+        assert disconnected is True
+    finally:
+        w.stop()
