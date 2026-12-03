@@ -2,11 +2,28 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import math
+from typing import Optional
 
+from axisguard.config import BaselineConfig
 from axisguard.vision.landmarker import Point2D, PostureLandmarks
 
 _MIN_EYE_SPAN = 1e-4
+_MIN_SHOULDER_WIDTH = 0.05
+_MIN_VISIBILITY = 0.45
+
+
+@dataclass(frozen=True)
+class SlouchMetrics:
+    """Forward head and neck slouch measurements relative to calibrated baseline."""
+
+    nose_shoulder_ratio: Optional[float]
+    face_scale: float
+    neck_drop_ratio: float
+    lean_forward_ratio: float
+    slouch_score: float
+    cause: str
 
 
 def compute_head_roll_deg(landmarks: PostureLandmarks) -> float:
@@ -43,3 +60,77 @@ def compute_head_roll_deg(landmarks: PostureLandmarks) -> float:
     if not math.isfinite(angle_deg):
         return 0.0
     return float(angle_deg)
+
+
+def compute_face_scale(landmarks: PostureLandmarks) -> float:
+    """Compute a normalized face scale proxy combining face height and interocular span."""
+    raw = max(landmarks.face_height, landmarks.interocular_dist * 2.2)
+    if not math.isfinite(raw):
+        return 0.20
+    return max(0.03, min(0.95, float(raw)))
+
+
+def compute_nose_shoulder_ratio(landmarks: PostureLandmarks) -> Optional[float]:
+    """Compute scale-invariant vertical nose-to-shoulder distance normalized by shoulder width."""
+    ls = landmarks.left_shoulder
+    rs = landmarks.right_shoulder
+    if ls is None or rs is None:
+        return None
+    if ls.visibility < _MIN_VISIBILITY or rs.visibility < _MIN_VISIBILITY:
+        return None
+
+    shoulder_width = abs(rs.x - ls.x)
+    if shoulder_width < _MIN_SHOULDER_WIDTH:
+        return None
+
+    shoulder_mid_y = 0.5 * (ls.y + rs.y)
+    ratio = (shoulder_mid_y - landmarks.nose.y) / shoulder_width
+    if not math.isfinite(ratio):
+        return None
+    return float(ratio)
+
+
+def compute_slouch_metrics(
+    landmarks: PostureLandmarks,
+    baseline: BaselineConfig,
+    nose_shoulder_override: Optional[float] = None,
+    face_scale_override: Optional[float] = None,
+) -> SlouchMetrics:
+    """Compare current neck drop and screen proximity against calibrated baseline."""
+    ns_ratio = (
+        nose_shoulder_override
+        if nose_shoulder_override is not None
+        else compute_nose_shoulder_ratio(landmarks)
+    )
+    face_scale = face_scale_override if face_scale_override is not None else compute_face_scale(landmarks)
+
+    neck_drop_ratio = 0.0
+    if ns_ratio is not None and baseline.nose_shoulder_ratio > 0.05:
+        neck_drop_ratio = max(
+            0.0,
+            (baseline.nose_shoulder_ratio - ns_ratio) / baseline.nose_shoulder_ratio,
+        )
+
+    lean_forward_ratio = 0.0
+    if baseline.face_scale > 0.03:
+        lean_forward_ratio = max(
+            0.0,
+            (face_scale - baseline.face_scale) / baseline.face_scale,
+        )
+
+    slouch_score = max(neck_drop_ratio, lean_forward_ratio)
+    if slouch_score <= 0.0:
+        cause = ""
+    elif lean_forward_ratio > neck_drop_ratio:
+        cause = "Leaning Forward"
+    else:
+        cause = "Straighten Neck"
+
+    return SlouchMetrics(
+        nose_shoulder_ratio=ns_ratio,
+        face_scale=face_scale,
+        neck_drop_ratio=float(neck_drop_ratio),
+        lean_forward_ratio=float(lean_forward_ratio),
+        slouch_score=float(slouch_score),
+        cause=cause,
+    )
