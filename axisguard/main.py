@@ -22,6 +22,7 @@ from axisguard.ui.dashboard import AxisGuardDashboard
 from axisguard.ui.edge_glow import ScreenEdgeGlow
 from axisguard.ui.tray import SystemTrayController
 from axisguard.ui.warning_pill import FloatingWarningPill
+from axisguard.utils.startup import is_launch_on_startup_enabled, set_launch_on_startup
 from axisguard.vision.camera import CameraCapture
 
 _log = get_logger("main")
@@ -36,8 +37,11 @@ class AxisGuardApp:
 
         self.config_manager = ConfigManager()
         self.config = self.config_manager.load()
+        self.config.launch_on_startup = is_launch_on_startup_enabled()
 
         self.dashboard = AxisGuardDashboard(self.config_manager)
+        self.dashboard.config.launch_on_startup = self.config.launch_on_startup
+        self.dashboard.sync_controls_from_config()
         if start_minimized:
             self.dashboard.hide_to_tray()
 
@@ -77,6 +81,7 @@ class AxisGuardApp:
             on_refresh=self._refresh_history_ui,
             on_clear=self._clear_history_ui,
         )
+        self.dashboard.set_startup_callback(self._on_startup_toggle)
         self.dashboard.set_quit_callback(self.shutdown)
 
     def _on_preview_toggle(self, enabled: bool) -> None:
@@ -145,6 +150,9 @@ class AxisGuardApp:
             self._refresh_history_ui()
         except Exception as exc:
             _log.warning("Failed clearing history: %s", exc)
+
+    def _on_startup_toggle(self, enabled: bool) -> bool:
+        return set_launch_on_startup(enabled, minimized=True)
 
     def _handle_tray_actions(self) -> None:
         for action, payload in self.tray.drain_actions():

@@ -54,6 +54,7 @@ class AxisGuardDashboard(ctk.CTk):
         self._quit_cb: Optional[Callable[[], None]] = None
         self._clear_history_cb: Optional[Callable[[], None]] = None
         self._refresh_history_cb: Optional[Callable[[], None]] = None
+        self._startup_toggle_cb: Optional[Callable[[bool], bool]] = None
         self._is_paused_ui = False
         self._is_hidden_to_tray = False
         self._quitting = False
@@ -350,6 +351,7 @@ class AxisGuardDashboard(ctk.CTk):
         self._build_actions_card(row=2)
         self._build_sensitivity_card(row=3)
         self._build_alerts_card(row=4)
+        self._build_system_card(row=5)
 
         self.shortcuts_footer = ctk.CTkLabel(
             self.right_panel,
@@ -629,6 +631,60 @@ class AxisGuardDashboard(ctk.CTk):
             lambda v: setattr(self.config.alerts, "audio_volume", round(v / 100.0, 2)),
         )
 
+    def _build_system_card(self, row: int) -> None:
+        card = ctk.CTkFrame(
+            self.right_panel,
+            fg_color=PALETTE.bg_card,
+            border_color=PALETTE.border_subtle,
+            border_width=1,
+            corner_radius=12,
+        )
+        card.grid(row=row, column=0, sticky="ew", padx=8, pady=(0, 12))
+        card.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            card, text="System Preferences", font=FONT_SECTION, text_color=PALETTE.text_primary
+        ).grid(row=0, column=0, sticky="w", padx=12, pady=(10, 6))
+
+        self.tray_close_var = ctk.BooleanVar(value=self.config.minimize_to_tray)
+        ctk.CTkSwitch(
+            card,
+            text="Close / Minimize to System Tray",
+            variable=self.tray_close_var,
+            font=FONT_SMALL,
+            text_color=PALETTE.text_primary,
+            progress_color=PALETTE.accent_blue,
+            command=self._on_tray_close_toggled,
+        ).grid(row=1, column=0, sticky="w", padx=12, pady=4)
+
+        self.startup_var = ctk.BooleanVar(value=self.config.launch_on_startup)
+        ctk.CTkSwitch(
+            card,
+            text="Launch on Windows Startup",
+            variable=self.startup_var,
+            font=FONT_SMALL,
+            text_color=PALETTE.text_primary,
+            progress_color=PALETTE.accent_blue,
+            command=self._on_startup_toggled,
+        ).grid(row=2, column=0, sticky="w", padx=12, pady=(4, 12))
+
+    def set_startup_callback(self, callback: Callable[[bool], bool]) -> None:
+        self._startup_toggle_cb = callback
+
+    def _on_tray_close_toggled(self) -> None:
+        self.config.minimize_to_tray = bool(self.tray_close_var.get())
+        self._emit_config_changed()
+
+    def _on_startup_toggled(self) -> None:
+        desired = bool(self.startup_var.get())
+        if self._startup_toggle_cb is not None:
+            ok = self._startup_toggle_cb(desired)
+            if not ok:
+                self.startup_var.set(not desired)
+                return
+        self.config.launch_on_startup = desired
+        self._emit_config_changed()
+
     def _on_alert_toggle(self, attr: str, value: bool) -> None:
         setattr(self.config.alerts, attr, value)
         self._emit_config_changed()
@@ -892,6 +948,8 @@ class AxisGuardDashboard(ctk.CTk):
         self.volume_val_label.configure(text=f"{a.audio_volume * 100.0:.0f}%")
         self.preview_var.set(self.config.camera.preview_enabled)
         self.camera_var.set(f"Camera {self.config.camera.device_index}")
+        self.tray_close_var.set(self.config.minimize_to_tray)
+        self.startup_var.set(self.config.launch_on_startup)
 
     def set_status(self, state: AlertState, issue: str = "") -> None:
         """Update the live posture status badge color and label."""
