@@ -11,6 +11,7 @@ from typing import Callable, Optional
 
 from axisguard.config import BaselineConfig, ConfigManager
 from axisguard.core.metrics import (
+    MetricSmoother,
     compute_face_scale,
     compute_head_roll_deg,
     compute_nose_shoulder_ratio,
@@ -89,6 +90,18 @@ class CalibrationManager:
         self._result = None
         _log.info("Started %.1fs posture calibration countdown", self._countdown_sec)
         return self.status()
+
+    def recalibrate(
+        self,
+        smoother: Optional[MetricSmoother] = None,
+        countdown_sec: Optional[float] = None,
+    ) -> CalibrationProgress:
+        """Reset smoothing filters and start a fresh re-calibration countdown."""
+        if smoother is not None:
+            smoother.reset()
+        self.cancel()
+        _log.info("Initiating posture re-calibration for updated seating or screen angle")
+        return self.start(countdown_sec=countdown_sec)
 
     def cancel(self) -> None:
         """Cancel an in-progress calibration cleanly."""
@@ -202,3 +215,38 @@ class CalibrationManager:
             message="Baseline calibrated!",
             baseline=baseline,
         )
+
+
+class SetupDriftDetector:
+    """Detects sustained camera angle / seating height changes suggesting re-calibration."""
+
+    def __init__(self, required_frames: int = 45, shift_threshold: float = 0.35) -> None:
+        self._required_frames = max(10, int(required_frames))
+        self._shift_threshold = max(0.15, float(shift_threshold))
+        self._drift_streak = 0
+
+    def reset(self) -> None:
+        self._drift_streak = 0
+
+    def observe(self, landmarks: Optional[PostureLandmarks], baseline: BaselineConfig) -> bool:
+        """Return True when sustained geometry shift indicates laptop lid or chair height changed."""
+        if not baseline.calibrated or landmarks is None:
+            self._drift_streak = 0
+            return False
+
+        scale = compute_face_scale(landmarks)
+        ns_ratio = compute_nose_shoulder_ratio(landmarks)
+        scale_shrink = (baseline.face_scale - scale) / max(baseline.face_scale, 0.05)
+        ns_expand = (
+            (ns_ratio - baseline.nose_shoulder_ratio) / max(baseline.nose_shoulder_ratio, 0.1)
+            if ns_ratio is not None
+            else 0.0
+        )
+
+        # Significant opposite-direction shift (moved much farther away or raised chair/lid)
+        if scale_shrink > self._shift_threshold or ns_expand > self._shift_threshold:
+            self._drift_streak += 1
+        else:
+            self._drift_streak = max(0, self._drift_streak - 1)
+
+        return self._drift_streak >= self._required_frames
