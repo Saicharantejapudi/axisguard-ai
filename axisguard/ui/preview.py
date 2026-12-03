@@ -76,6 +76,8 @@ def draw_posture_overlay(
     # Translucent HUD badge in top-left corner
     if evaluation is not None:
         hud = f"Roll {evaluation.roll_delta_deg:+.1f} deg | Slouch {int(round(evaluation.slouch_score * 100))}%"
+        if evaluation.writing_mode:
+            hud += " | Writing Mode"
         if baseline and not baseline.calibrated:
             hud += " | Uncalibrated"
         cv2.rectangle(canvas, (10, 10), (10 + len(hud) * 8 + 16, 38), (15, 20, 30), -1)

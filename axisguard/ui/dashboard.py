@@ -55,6 +55,7 @@ class AxisGuardDashboard(ctk.CTk):
         self._clear_history_cb: Optional[Callable[[], None]] = None
         self._refresh_history_cb: Optional[Callable[[], None]] = None
         self._startup_toggle_cb: Optional[Callable[[bool], bool]] = None
+        self._writing_mode_cb: Optional[Callable[[bool], None]] = None
         self._is_paused_ui = False
         self._is_hidden_to_tray = False
         self._quitting = False
@@ -118,7 +119,19 @@ class AxisGuardDashboard(ctk.CTk):
             padx=12,
             pady=5,
         )
-        self.privacy_badge.pack(side="left", padx=(0, 10))
+        self.privacy_badge.pack(side="left", padx=(0, 8))
+
+        self.writing_badge = ctk.CTkLabel(
+            right_badges,
+            text="Writing Mode",
+            font=FONT_SMALL,
+            text_color=PALETTE.text_muted,
+            fg_color=PALETTE.paused_bg,
+            corner_radius=12,
+            padx=10,
+            pady=5,
+        )
+        self.writing_badge.pack(side="left", padx=(0, 8))
 
         self.status_badge = ctk.CTkLabel(
             right_badges,
@@ -355,7 +368,7 @@ class AxisGuardDashboard(ctk.CTk):
 
         self.shortcuts_footer = ctk.CTkLabel(
             self.right_panel,
-            text="Shortcuts: Ctrl+Shift+C Calibrate · Ctrl+Shift+P Pause · Ctrl+Shift+V Preview",
+            text="Shortcuts: Ctrl+Shift+C Calibrate · Ctrl+Shift+P Pause · Ctrl+Shift+W Writing Mode · Ctrl+Shift+V Preview",
             font=FONT_TINY,
             text_color=PALETTE.text_muted,
             wraplength=330,
@@ -369,8 +382,14 @@ class AxisGuardDashboard(ctk.CTk):
             self.bind(seq, lambda _e: self._handle_calibrate_click())
         for seq in ("<Control-Shift-P>", "<Control-Shift-p>"):
             self.bind(seq, lambda _e: self._handle_pause_click())
+        for seq in ("<Control-Shift-W>", "<Control-Shift-w>"):
+            self.bind(seq, lambda _e: self._toggle_writing_shortcut())
         for seq in ("<Control-Shift-V>", "<Control-Shift-v>"):
             self.bind(seq, lambda _e: self._toggle_preview_shortcut())
+
+    def _toggle_writing_shortcut(self) -> None:
+        self.writing_mode_var.set(not bool(self.writing_mode_var.get()))
+        self._on_writing_mode_toggled()
 
     def _toggle_preview_shortcut(self) -> None:
         self.preview_var.set(not bool(self.preview_var.get()))
@@ -450,7 +469,7 @@ class AxisGuardDashboard(ctk.CTk):
         self.reset_btn.grid(row=3, column=1, sticky="ew", padx=(6, 12), pady=(0, 10))
 
         cam_row = ctk.CTkFrame(card, fg_color="transparent")
-        cam_row.grid(row=4, column=0, columnspan=2, sticky="ew", padx=12, pady=(0, 12))
+        cam_row.grid(row=4, column=0, columnspan=2, sticky="ew", padx=12, pady=(0, 8))
         cam_row.grid_columnconfigure(1, weight=1)
 
         ctk.CTkLabel(
@@ -468,6 +487,28 @@ class AxisGuardDashboard(ctk.CTk):
             command=self._handle_camera_selected,
         )
         self.camera_combo.grid(row=0, column=1, sticky="ew")
+
+        self.writing_mode_var = ctk.BooleanVar(value=self.config.thresholds.writing_mode)
+        self.writing_mode_switch = ctk.CTkSwitch(
+            card,
+            text="Writing / Note-Taking Mode",
+            variable=self.writing_mode_var,
+            font=FONT_SMALL,
+            text_color=PALETTE.text_primary,
+            progress_color=PALETTE.accent_cyan,
+            command=self._on_writing_mode_toggled,
+        )
+        self.writing_mode_switch.grid(row=5, column=0, columnspan=2, sticky="w", padx=12, pady=(2, 2))
+
+        ctk.CTkLabel(
+            card,
+            text="Dampens shoulder alerts while writing or mousing; keeps head tilt & slouch active.",
+            font=FONT_TINY,
+            text_color=PALETTE.text_muted,
+            wraplength=310,
+            justify="left",
+            anchor="w",
+        ).grid(row=6, column=0, columnspan=2, sticky="ew", padx=12, pady=(0, 10))
 
     def _add_slider_row(
         self,
@@ -553,23 +594,10 @@ class AxisGuardDashboard(ctk.CTk):
             lambda v: f"{v:.0f}%",
             lambda v: setattr(self.config.thresholds, "slouch_sensitivity", round(v / 100.0, 3)),
         )
-        self.shoulder_slider, self.shoulder_val_label = self._add_slider_row(
-            inner,
-            2,
-            "Shoulder Imbalance Limit",
-            3.0,
-            20.0,
-            17,
-            self.config.thresholds.shoulder_imbalance_threshold * 100.0,
-            lambda v: f"{v:.0f}%",
-            lambda v: setattr(
-                self.config.thresholds, "shoulder_imbalance_threshold", round(v / 100.0, 3)
-            ),
-        )
         self.delay_slider, self.delay_val_label = self._add_slider_row(
             inner,
-            3,
-            "Alert Grace Delay",
+            2,
+            "Head/Neck Grace Delay",
             2.0,
             15.0,
             13,
@@ -577,6 +605,41 @@ class AxisGuardDashboard(ctk.CTk):
             lambda v: f"{v:.0f}s",
             lambda v: setattr(self.config.thresholds, "grace_period_sec", round(v, 1)),
         )
+        self.shoulder_slider, self.shoulder_val_label = self._add_slider_row(
+            inner,
+            3,
+            "Shoulder Imbalance Limit",
+            5.0,
+            30.0,
+            25,
+            self.config.thresholds.shoulder_imbalance_threshold * 100.0,
+            lambda v: f"{v:.0f}%",
+            lambda v: setattr(
+                self.config.thresholds, "shoulder_imbalance_threshold", round(v / 100.0, 3)
+            ),
+        )
+        self.shoulder_delay_slider, self.shoulder_delay_val_label = self._add_slider_row(
+            inner,
+            4,
+            "Shoulder Grace Delay",
+            3.0,
+            25.0,
+            22,
+            self.config.thresholds.shoulder_grace_period_sec,
+            lambda v: f"{v:.0f}s",
+            lambda v: setattr(self.config.thresholds, "shoulder_grace_period_sec", round(v, 1)),
+        )
+
+        self.dampen_motion_var = ctk.BooleanVar(value=self.config.thresholds.shoulder_motion_dampening)
+        ctk.CTkSwitch(
+            inner,
+            text="Auto-Dampen Writing/Mouse Motion",
+            variable=self.dampen_motion_var,
+            font=FONT_SMALL,
+            text_color=PALETTE.text_primary,
+            progress_color=PALETTE.accent_blue,
+            command=self._on_dampen_motion_toggled,
+        ).grid(row=10, column=0, sticky="w", padx=12, pady=(6, 2))
 
     def _build_alerts_card(self, row: int) -> None:
         card = ctk.CTkFrame(
@@ -670,6 +733,37 @@ class AxisGuardDashboard(ctk.CTk):
 
     def set_startup_callback(self, callback: Callable[[bool], bool]) -> None:
         self._startup_toggle_cb = callback
+
+    def set_writing_mode_callback(self, callback: Callable[[bool], None]) -> None:
+        self._writing_mode_cb = callback
+
+    def set_writing_mode_ui(self, enabled: bool) -> None:
+        """Update Writing Mode switch and header badge cleanly."""
+        self.config.thresholds.writing_mode = bool(enabled)
+        self.writing_mode_var.set(bool(enabled))
+        if enabled:
+            self.writing_badge.configure(
+                text="Writing Mode Active",
+                text_color=PALETTE.accent_cyan,
+                fg_color="#0E2938",
+            )
+        else:
+            self.writing_badge.configure(
+                text="Writing Mode Off",
+                text_color=PALETTE.text_muted,
+                fg_color=PALETTE.paused_bg,
+            )
+
+    def _on_writing_mode_toggled(self) -> None:
+        enabled = bool(self.writing_mode_var.get())
+        self.set_writing_mode_ui(enabled)
+        if self._writing_mode_cb is not None:
+            self._writing_mode_cb(enabled)
+        self._emit_config_changed()
+
+    def _on_dampen_motion_toggled(self) -> None:
+        self.config.thresholds.shoulder_motion_dampening = bool(self.dampen_motion_var.get())
+        self._emit_config_changed()
 
     def _on_tray_close_toggled(self) -> None:
         self.config.minimize_to_tray = bool(self.tray_close_var.get())
@@ -940,6 +1034,10 @@ class AxisGuardDashboard(ctk.CTk):
         self.shoulder_val_label.configure(text=f"{t.shoulder_imbalance_threshold * 100.0:.0f}%")
         self.delay_slider.set(t.grace_period_sec)
         self.delay_val_label.configure(text=f"{t.grace_period_sec:.0f}s")
+        self.shoulder_delay_slider.set(t.shoulder_grace_period_sec)
+        self.shoulder_delay_val_label.configure(text=f"{t.shoulder_grace_period_sec:.0f}s")
+        self.dampen_motion_var.set(t.shoulder_motion_dampening)
+        self.set_writing_mode_ui(t.writing_mode)
         self.audio_var.set(a.audio_enabled)
         self.toast_var.set(a.toast_enabled)
         self.pill_var.set(a.pill_enabled)
@@ -951,17 +1049,37 @@ class AxisGuardDashboard(ctk.CTk):
         self.tray_close_var.set(self.config.minimize_to_tray)
         self.startup_var.set(self.config.launch_on_startup)
 
-    def set_status(self, state: AlertState, issue: str = "") -> None:
+    def set_status(
+        self,
+        state: AlertState,
+        issue: str = "",
+        *,
+        writing_mode: bool = False,
+        shoulder_dampened: bool = False,
+    ) -> None:
         """Update the live posture status badge color and label."""
         base_text, fg_color, bg_color = STATUS_STYLES.get(
             state, ("Active", PALETTE.text_primary, PALETTE.paused_bg)
         )
-        display = f"●  {issue}" if issue and state in (AlertState.GRACE_PERIOD, AlertState.ALERTING) else f"●  {base_text}"
-        self.status_badge.configure(text=display, text_color=fg_color, fg_color=bg_color)
-        self.issue_hint_label.configure(
-            text=f"Detected: {issue}" if issue else f"Status: {base_text}",
-            text_color=fg_color if issue else PALETTE.text_secondary,
+        display = (
+            f"●  {issue}"
+            if issue and state in (AlertState.GRACE_PERIOD, AlertState.ALERTING)
+            else f"●  {base_text}"
         )
+        self.status_badge.configure(text=display, text_color=fg_color, fg_color=bg_color)
+        if issue:
+            hint_text = f"Detected: {issue}"
+            hint_color = fg_color
+        elif writing_mode:
+            hint_text = "Status: Writing Mode Active (shoulders dampened)"
+            hint_color = PALETTE.accent_cyan
+        elif shoulder_dampened:
+            hint_text = "Status: Good Posture (writing/mouse motion dampened)"
+            hint_color = PALETTE.good
+        else:
+            hint_text = f"Status: {base_text}"
+            hint_color = PALETTE.text_secondary
+        self.issue_hint_label.configure(text=hint_text, text_color=hint_color)
 
     def set_preview_toggle_callback(self, callback: Callable[[bool], None]) -> None:
         self._preview_toggle_cb = callback
@@ -998,14 +1116,23 @@ class AxisGuardDashboard(ctk.CTk):
         slouch_score: float,
         shoulder_delta: float,
         fps: float = 0.0,
+        *,
+        writing_mode: bool = False,
+        shoulder_sustained: bool = False,
     ) -> None:
         """Refresh the live roll, forward slouch, and shoulder balance numeric cards."""
         t = self.config.thresholds
+        effective_slouch = t.slouch_sensitivity + (t.writing_mode_slouch_relax if writing_mode else 0.0)
         roll_color = PALETTE.alert if abs(roll_deg) > t.head_tilt_deg else PALETTE.text_primary
-        slouch_color = PALETTE.alert if slouch_score > t.slouch_sensitivity else PALETTE.text_primary
-        shoulder_color = (
-            PALETTE.alert if shoulder_delta > t.shoulder_imbalance_threshold else PALETTE.text_primary
-        )
+        slouch_color = PALETTE.alert if slouch_score > effective_slouch else PALETTE.text_primary
+        if writing_mode:
+            shoulder_color = PALETTE.text_muted
+        elif shoulder_sustained:
+            shoulder_color = PALETTE.alert
+        elif shoulder_delta > t.shoulder_imbalance_threshold:
+            shoulder_color = PALETTE.warning
+        else:
+            shoulder_color = PALETTE.text_primary
         self.roll_value_label.configure(text=f"{roll_deg:+.1f}°", text_color=roll_color)
         self.slouch_value_label.configure(
             text=f"{int(round(slouch_score * 100))}%", text_color=slouch_color
