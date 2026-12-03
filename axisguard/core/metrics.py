@@ -1,12 +1,14 @@
-"""Posture geometry calculations for lateral head tilt, forward slouch, and shoulder balance."""
+"""Posture geometry calculations, moving-average smoothing, and threshold evaluation."""
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 import math
 from typing import Optional
 
-from axisguard.config import BaselineConfig
+from axisguard.config import BaselineConfig, ThresholdConfig
+from axisguard.security import clamp_int
 from axisguard.vision.landmarker import Point2D, PostureLandmarks
 
 _MIN_EYE_SPAN = 1e-4
@@ -24,6 +26,75 @@ class SlouchMetrics:
     lean_forward_ratio: float
     slouch_score: float
     cause: str
+
+
+@dataclass(frozen=True)
+class PostureEvaluation:
+    """Evaluated posture snapshot after smoothing and baseline comparison."""
+
+    roll_deg: float
+    roll_delta_deg: float
+    nose_shoulder_ratio: Optional[float]
+    face_scale: float
+    slouch_score: float
+    shoulder_tilt_ratio: Optional[float]
+    shoulder_delta: float
+    is_bad_posture: bool
+    primary_issue: str
+    active_issues: tuple[str, ...]
+
+
+class MovingAverageFilter:
+    """Fixed-window moving average filter rejecting non-finite samples."""
+
+    def __init__(self, window_size: int = 5) -> None:
+        self._window_size = clamp_int(window_size, 5, 1, 30)
+        self._buffer: deque[float] = deque(maxlen=self._window_size)
+
+    @property
+    def window_size(self) -> int:
+        return self._window_size
+
+    def update(self, value: Optional[float]) -> Optional[float]:
+        if value is None or not math.isfinite(value):
+            return self.current
+        self._buffer.append(float(value))
+        return self.current
+
+    @property
+    def current(self) -> Optional[float]:
+        if not self._buffer:
+            return None
+        return float(sum(self._buffer) / len(self._buffer))
+
+    def reset(self) -> None:
+        self._buffer.clear()
+
+
+class MetricSmoother:
+    """Smooths posture angles and distances across recent frames to reduce landmark jitter."""
+
+    def __init__(self, window_size: int = 5) -> None:
+        self._window_size = clamp_int(window_size, 5, 1, 30)
+        self.roll = MovingAverageFilter(self._window_size)
+        self.nose_shoulder = MovingAverageFilter(self._window_size)
+        self.face_scale = MovingAverageFilter(self._window_size)
+        self.shoulder_tilt = MovingAverageFilter(self._window_size)
+
+    def reset(self) -> None:
+        self.roll.reset()
+        self.nose_shoulder.reset()
+        self.face_scale.reset()
+        self.shoulder_tilt.reset()
+
+    def set_window_size(self, window_size: int) -> None:
+        size = clamp_int(window_size, 5, 1, 30)
+        if size != self._window_size:
+            self._window_size = size
+            self.roll = MovingAverageFilter(size)
+            self.nose_shoulder = MovingAverageFilter(size)
+            self.face_scale = MovingAverageFilter(size)
+            self.shoulder_tilt = MovingAverageFilter(size)
 
 
 def compute_head_roll_deg(landmarks: PostureLandmarks) -> float:
@@ -153,10 +224,74 @@ def compute_shoulder_imbalance(landmarks: PostureLandmarks) -> Optional[float]:
     if shoulder_width < _MIN_SHOULDER_WIDTH:
         return None
 
-    # Positive when user's left shoulder drops lower than right shoulder (screen y increases downward)
     imbalance = (p_left.y - p_right.y) / shoulder_width
     if not landmarks.mirrored:
         imbalance = -imbalance
     if not math.isfinite(imbalance):
         return None
     return float(imbalance)
+
+
+def evaluate_posture(
+    landmarks: PostureLandmarks,
+    baseline: BaselineConfig,
+    thresholds: ThresholdConfig,
+    smoother: Optional[MetricSmoother] = None,
+) -> PostureEvaluation:
+    """Evaluate smoothed posture geometry against personal baseline and user thresholds."""
+    raw_roll = compute_head_roll_deg(landmarks)
+    raw_ns = compute_nose_shoulder_ratio(landmarks)
+    raw_scale = compute_face_scale(landmarks)
+    raw_shoulder = compute_shoulder_imbalance(landmarks)
+
+    if smoother is not None:
+        roll_deg = smoother.roll.update(raw_roll)
+        roll_deg = raw_roll if roll_deg is None else roll_deg
+        ns_ratio = smoother.nose_shoulder.update(raw_ns) if raw_ns is not None else None
+        face_scale = smoother.face_scale.update(raw_scale)
+        face_scale = raw_scale if face_scale is None else face_scale
+        shoulder_tilt = smoother.shoulder_tilt.update(raw_shoulder) if raw_shoulder is not None else None
+    else:
+        roll_deg = raw_roll
+        ns_ratio = raw_ns
+        face_scale = raw_scale
+        shoulder_tilt = raw_shoulder
+
+    roll_delta = roll_deg - baseline.head_roll_deg
+    slouch = compute_slouch_metrics(
+        landmarks,
+        baseline,
+        nose_shoulder_override=ns_ratio,
+        face_scale_override=face_scale,
+    )
+    shoulder_delta = abs(shoulder_tilt - baseline.shoulder_tilt_ratio) if shoulder_tilt is not None else 0.0
+
+    issues: list[tuple[float, str]] = []
+    if abs(roll_delta) > thresholds.head_tilt_deg:
+        label = "Head Tilted Left" if roll_delta < 0 else "Head Tilted Right"
+        issues.append((abs(roll_delta) / max(thresholds.head_tilt_deg, 1.0), label))
+
+    if slouch.slouch_score > thresholds.slouch_sensitivity:
+        issues.append(
+            (slouch.slouch_score / max(thresholds.slouch_sensitivity, 0.01), slouch.cause or "Straighten Neck")
+        )
+
+    if shoulder_delta > thresholds.shoulder_imbalance_threshold:
+        issues.append((shoulder_delta / max(thresholds.shoulder_imbalance_threshold, 0.01), "Uneven Shoulders"))
+
+    issues.sort(key=lambda item: item[0], reverse=True)
+    active_issues = tuple(label for _, label in issues)
+    primary_issue = active_issues[0] if active_issues else ""
+
+    return PostureEvaluation(
+        roll_deg=float(roll_deg),
+        roll_delta_deg=float(roll_delta),
+        nose_shoulder_ratio=ns_ratio,
+        face_scale=float(face_scale),
+        slouch_score=float(slouch.slouch_score),
+        shoulder_tilt_ratio=shoulder_tilt,
+        shoulder_delta=float(shoulder_delta),
+        is_bad_posture=bool(active_issues),
+        primary_issue=primary_issue,
+        active_issues=active_issues,
+    )
