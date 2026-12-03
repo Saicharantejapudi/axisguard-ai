@@ -162,6 +162,7 @@ class AxisGuardApp:
                     snap.evaluation.roll_delta_deg,
                     snap.evaluation.slouch_score,
                     snap.evaluation.shoulder_delta,
+                    fps=snap.fps,
                 )
 
             if snap.camera_error:

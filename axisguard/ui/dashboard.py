@@ -18,6 +18,7 @@ from axisguard.ui.theme import (
     FONT_SECTION,
     FONT_SMALL,
     FONT_SUBTITLE,
+    FONT_TINY,
     FONT_TITLE,
     PALETTE,
 )
@@ -57,6 +58,7 @@ class AxisGuardDashboard(ctk.CTk):
         self._apply_window_icon()
         self.protocol("WM_DELETE_WINDOW", self._on_window_close_requested)
         self.bind("<Unmap>", self._on_window_unmap)
+        self._bind_shortcuts()
 
         self.title(f"{__app_name__} v{__version__}")
         self.geometry("1040x700")
@@ -148,6 +150,18 @@ class AxisGuardDashboard(ctk.CTk):
             text_color=PALETTE.text_primary,
         ).grid(row=0, column=0, sticky="w")
 
+        self.fps_badge = ctk.CTkLabel(
+            top_bar,
+            text="640×480 · Standby",
+            font=FONT_TINY,
+            text_color=PALETTE.text_muted,
+            fg_color=PALETTE.bg_card,
+            corner_radius=8,
+            padx=8,
+            pady=3,
+        )
+        self.fps_badge.grid(row=0, column=1, sticky="e", padx=(0, 12))
+
         self.preview_var = ctk.BooleanVar(value=self.config.camera.preview_enabled)
         self.preview_switch = ctk.CTkSwitch(
             top_bar,
@@ -158,7 +172,7 @@ class AxisGuardDashboard(ctk.CTk):
             text_color=PALETTE.text_secondary,
             progress_color=PALETTE.accent_blue,
         )
-        self.preview_switch.grid(row=0, column=1, sticky="e")
+        self.preview_switch.grid(row=0, column=2, sticky="e")
 
         self.preview_placeholder = ctk.CTkFrame(
             self.left_panel,
@@ -235,6 +249,29 @@ class AxisGuardDashboard(ctk.CTk):
         self._build_actions_card(row=2)
         self._build_sensitivity_card(row=3)
         self._build_alerts_card(row=4)
+
+        self.shortcuts_footer = ctk.CTkLabel(
+            self.right_panel,
+            text="Shortcuts: Ctrl+Shift+C Calibrate · Ctrl+Shift+P Pause · Ctrl+Shift+V Preview",
+            font=FONT_TINY,
+            text_color=PALETTE.text_muted,
+            wraplength=330,
+            justify="left",
+            anchor="w",
+        )
+        self.shortcuts_footer.grid(row=6, column=0, sticky="ew", padx=12, pady=(4, 12))
+
+    def _bind_shortcuts(self) -> None:
+        for seq in ("<Control-Shift-C>", "<Control-Shift-c>"):
+            self.bind(seq, lambda _e: self._handle_calibrate_click())
+        for seq in ("<Control-Shift-P>", "<Control-Shift-p>"):
+            self.bind(seq, lambda _e: self._handle_pause_click())
+        for seq in ("<Control-Shift-V>", "<Control-Shift-v>"):
+            self.bind(seq, lambda _e: self._toggle_preview_shortcut())
+
+    def _toggle_preview_shortcut(self) -> None:
+        self.preview_var.set(not bool(self.preview_var.get()))
+        self._on_preview_toggled()
 
     def _build_actions_card(self, row: int) -> None:
         card = ctk.CTkFrame(
@@ -708,8 +745,28 @@ class AxisGuardDashboard(ctk.CTk):
         self._current_ctk_image = ctk_img
         self.preview_label.configure(image=ctk_img, text="")
 
-    def update_metric_cards(self, roll_deg: float, slouch_score: float, shoulder_delta: float) -> None:
+    def update_metric_cards(
+        self,
+        roll_deg: float,
+        slouch_score: float,
+        shoulder_delta: float,
+        fps: float = 0.0,
+    ) -> None:
         """Refresh the live roll, forward slouch, and shoulder balance numeric cards."""
-        self.roll_value_label.configure(text=f"{roll_deg:+.1f}°")
-        self.slouch_value_label.configure(text=f"{int(round(slouch_score * 100))}%")
-        self.shoulder_value_label.configure(text=f"{int(round(shoulder_delta * 100))}%")
+        t = self.config.thresholds
+        roll_color = PALETTE.alert if abs(roll_deg) > t.head_tilt_deg else PALETTE.text_primary
+        slouch_color = PALETTE.alert if slouch_score > t.slouch_sensitivity else PALETTE.text_primary
+        shoulder_color = (
+            PALETTE.alert if shoulder_delta > t.shoulder_imbalance_threshold else PALETTE.text_primary
+        )
+        self.roll_value_label.configure(text=f"{roll_deg:+.1f}°", text_color=roll_color)
+        self.slouch_value_label.configure(
+            text=f"{int(round(slouch_score * 100))}%", text_color=slouch_color
+        )
+        self.shoulder_value_label.configure(
+            text=f"{int(round(shoulder_delta * 100))}%", text_color=shoulder_color
+        )
+        if fps > 0.0:
+            self.fps_badge.configure(text=f"640×480 · {fps:.1f} FPS")
+        else:
+            self.fps_badge.configure(text="640×480 · Standby")

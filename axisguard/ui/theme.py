@@ -33,10 +33,11 @@ class ThemePalette:
 
 PALETTE = ThemePalette()
 
-FONT_TITLE = ("Segoe UI", 20, "bold")
+FONT_TITLE = ("Segoe UI", 21, "bold")
 FONT_SUBTITLE = ("Segoe UI", 12)
 FONT_SECTION = ("Segoe UI", 13, "bold")
 FONT_BODY = ("Segoe UI", 12)
 FONT_SMALL = ("Segoe UI", 11)
+FONT_TINY = ("Segoe UI", 10)
 FONT_METRIC = ("Segoe UI", 20, "bold")
 FONT_BADGE = ("Segoe UI", 13, "bold")
