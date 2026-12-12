@@ -19,7 +19,9 @@ from axisguard.security import (
     read_bounded_json,
 )
 
-CONFIG_SCHEMA_VERSION = 2
+CONFIG_SCHEMA_VERSION = 3
+VALID_AUDIO_MODES = ("voice_and_chime", "voice_only", "chime_only")
+VALID_VOICE_LANGUAGES = ("te", "en")
 
 
 def get_resource_root() -> Path:
@@ -109,6 +111,10 @@ class AlertConfig:
 
     audio_enabled: bool = True
     audio_volume: float = 0.6
+    audio_mode: str = "voice_and_chime"
+    voice_language: str = "te"
+    break_reminder_enabled: bool = True
+    break_interval_min: int = 45
     toast_enabled: bool = True
     pill_enabled: bool = True
     edge_glow_enabled: bool = False
@@ -116,11 +122,27 @@ class AlertConfig:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> AlertConfig:
         defaults = cls()
+        raw_mode = data.get("audio_mode")
+        safe_mode = raw_mode if isinstance(raw_mode, str) and raw_mode in VALID_AUDIO_MODES else defaults.audio_mode
+        raw_lang = data.get("voice_language")
+        safe_lang = (
+            raw_lang
+            if isinstance(raw_lang, str) and raw_lang in VALID_VOICE_LANGUAGES
+            else defaults.voice_language
+        )
         return cls(
             audio_enabled=bool(data.get("audio_enabled", defaults.audio_enabled))
             if isinstance(data.get("audio_enabled"), bool)
             else defaults.audio_enabled,
             audio_volume=clamp_finite_float(data.get("audio_volume"), defaults.audio_volume, 0.0, 1.0),
+            audio_mode=safe_mode,
+            voice_language=safe_lang,
+            break_reminder_enabled=data.get("break_reminder_enabled")
+            if isinstance(data.get("break_reminder_enabled"), bool)
+            else defaults.break_reminder_enabled,
+            break_interval_min=clamp_int(
+                data.get("break_interval_min"), defaults.break_interval_min, 15, 120
+            ),
             toast_enabled=bool(data.get("toast_enabled", defaults.toast_enabled))
             if isinstance(data.get("toast_enabled"), bool)
             else defaults.toast_enabled,
