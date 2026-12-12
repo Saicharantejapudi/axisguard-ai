@@ -146,3 +146,56 @@ class SessionTracker:
 
     def finalize(self) -> None:
         self.flush(ended=True)
+
+
+class BreakReminder:
+    """Tracks continuous study streak and suggests periodic stand-up stretch breaks.
+
+    Automatically resets the streak when the user steps away or pauses for >= 60s.
+    """
+
+    def __init__(self, auto_reset_away_sec: float = 60.0) -> None:
+        self._auto_reset_away_sec = max(10.0, float(auto_reset_away_sec))
+        self._study_streak_sec = 0.0
+        self._away_streak_sec = 0.0
+        self._last_state_ts: Optional[float] = None
+
+    @property
+    def study_streak_sec(self) -> float:
+        return self._study_streak_sec
+
+    def reset(self) -> None:
+        self._study_streak_sec = 0.0
+        self._away_streak_sec = 0.0
+
+    def remaining_sec(self, interval_min: int) -> float:
+        limit_sec = max(60.0, float(interval_min) * 60.0)
+        return max(0.0, limit_sec - self._study_streak_sec)
+
+    def observe(
+        self,
+        state: AlertState,
+        dt_sec: float,
+        *,
+        enabled: bool,
+        interval_min: int,
+    ) -> bool:
+        """Advance break timer by ``dt_sec``; returns True when a break reminder should fire."""
+        dt = max(0.0, min(_MAX_FRAME_DT_SEC, float(dt_sec)))
+        if not enabled:
+            self._away_streak_sec = 0.0
+            return False
+
+        if state in (AlertState.GOOD, AlertState.GRACE_PERIOD, AlertState.ALERTING):
+            self._away_streak_sec = 0.0
+            self._study_streak_sec += dt
+            limit_sec = max(60.0, float(interval_min) * 60.0)
+            if self._study_streak_sec >= limit_sec:
+                self._study_streak_sec = 0.0
+                return True
+            return False
+
+        self._away_streak_sec += dt
+        if self._away_streak_sec >= self._auto_reset_away_sec:
+            self._study_streak_sec = 0.0
+        return False

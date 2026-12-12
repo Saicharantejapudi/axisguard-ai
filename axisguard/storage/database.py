@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import csv
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import io
 from pathlib import Path
 import sqlite3
 import threading
@@ -11,7 +13,14 @@ from typing import Optional
 
 from axisguard.config import get_app_data_dir
 from axisguard.logger import get_logger
-from axisguard.security import SecurityError, clamp_finite_float, clamp_int, harden_windows_directory
+from axisguard.security import (
+    SecurityError,
+    atomic_write_text,
+    clamp_finite_float,
+    clamp_int,
+    harden_windows_directory,
+    resolve_safe_path,
+)
 
 _log = get_logger("storage.database")
 
@@ -267,6 +276,57 @@ class PostureDatabase:
             except sqlite3.OperationalError:
                 pass
         _log.info("Cleared local posture history database")
+
+    @staticmethod
+    def sanitize_csv_cell(value: object) -> str:
+        """Neutralize CSV formula injection (leading =, +, -, @, tab, CR)."""
+        text = "" if value is None else str(value)
+        if text and text[0] in ("=", "+", "-", "@", "\t", "\r"):
+            return "'" + text
+        return text
+
+    def export_sessions_csv(self, export_dir: Path | None = None, limit: int = 100) -> Path:
+        """Export recent posture sessions to a formula-safe local CSV file."""
+        target_dir = export_dir if export_dir is not None else (get_app_data_dir() / "exports")
+        harden_windows_directory(target_dir)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        out_path = resolve_safe_path(target_dir, f"axisguard_sessions_{stamp}.csv")
+
+        sessions = self.get_recent_sessions(limit=limit)
+        buf = io.StringIO()
+        writer = csv.writer(buf, lineterminator="\n")
+        writer.writerow(
+            [
+                "session_id",
+                "started_at",
+                "ended_at",
+                "active_seconds",
+                "good_seconds",
+                "warning_seconds",
+                "alert_seconds",
+                "good_posture_pct",
+                "alert_count",
+                "top_issue",
+            ]
+        )
+        for rec in sessions:
+            writer.writerow(
+                [
+                    rec.id,
+                    self.sanitize_csv_cell(rec.started_at),
+                    self.sanitize_csv_cell(rec.ended_at or ""),
+                    f"{rec.active_seconds:.1f}",
+                    f"{rec.good_seconds:.1f}",
+                    f"{rec.warning_seconds:.1f}",
+                    f"{rec.alert_seconds:.1f}",
+                    f"{rec.good_posture_pct:.1f}",
+                    rec.alert_count,
+                    self.sanitize_csv_cell(rec.top_issue or "None"),
+                ]
+            )
+        atomic_write_text(out_path, buf.getvalue())
+        _log.info("Exported %d study sessions to CSV", len(sessions))
+        return out_path
 
     def close(self) -> None:
         with self._lock:
