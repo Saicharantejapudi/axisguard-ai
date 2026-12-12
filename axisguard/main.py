@@ -24,6 +24,7 @@ from axisguard.ui.dashboard import AxisGuardDashboard
 from axisguard.ui.edge_glow import ScreenEdgeGlow
 from axisguard.ui.tray import SystemTrayController
 from axisguard.ui.warning_pill import FloatingWarningPill
+from axisguard.utils.single_instance import SingleInstanceGuard
 from axisguard.utils.startup import is_launch_on_startup_enabled, set_launch_on_startup
 from axisguard.vision.camera import CameraCapture
 
@@ -51,6 +52,8 @@ class AxisGuardApp:
         self.audio = AudioAlertPlayer(
             volume=self.config.alerts.audio_volume,
             enabled=self.config.alerts.audio_enabled,
+            audio_mode=self.config.alerts.audio_mode,
+            voice_language=self.config.alerts.voice_language,
         )
         self.toast = WindowsToastNotifier(
             app_id=__app_name__,
@@ -82,9 +85,11 @@ class AxisGuardApp:
         self.dashboard.set_history_callbacks(
             on_refresh=self._refresh_history_ui,
             on_clear=self._clear_history_ui,
+            on_export_csv=self._export_history_csv_ui,
         )
         self.dashboard.set_startup_callback(self._on_startup_toggle)
         self.dashboard.set_writing_mode_callback(self._on_writing_mode_changed)
+        self.dashboard.set_test_voice_callback(self._on_test_voice)
         self.dashboard.set_quit_callback(self.shutdown)
 
     def _on_preview_toggle(self, enabled: bool) -> None:
@@ -97,6 +102,9 @@ class AxisGuardApp:
         self.config = config
         self.audio.set_enabled(config.alerts.audio_enabled)
         self.audio.set_volume(config.alerts.audio_volume)
+        self.audio.set_audio_mode(config.alerts.audio_mode)
+        self.audio.set_voice_language(config.alerts.voice_language)
+        self.tray.set_voice_language(config.alerts.voice_language)
         self.toast.set_enabled(config.alerts.toast_enabled)
         self.worker.update_config(config)
         self._schedule_debounced_save()
@@ -154,6 +162,19 @@ class AxisGuardApp:
         except Exception as exc:
             _log.warning("Failed clearing history: %s", exc)
 
+    def _export_history_csv_ui(self) -> str:
+        try:
+            out_path = self.db.export_sessions_csv()
+            return f"Exported CSV: {out_path.name}"
+        except Exception as exc:
+            _log.warning("Failed exporting CSV: %s", exc)
+            return "Export failed — check logs"
+
+    def _on_test_voice(self) -> None:
+        self.audio.set_volume(self.dashboard.config.alerts.audio_volume)
+        self.audio.set_voice_language(self.dashboard.config.alerts.voice_language)
+        self.audio.play_test_voice()
+
     def _on_startup_toggle(self, enabled: bool) -> bool:
         return set_launch_on_startup(enabled, minimized=True)
 
@@ -174,6 +195,15 @@ class AxisGuardApp:
                 self.dashboard.set_writing_mode_ui(new_val)
                 self._on_writing_mode_changed(new_val)
                 self._schedule_debounced_save()
+            elif action == "toggle_voice_lang":
+                cur_lang = self.dashboard.config.alerts.voice_language
+                new_lang = "en" if cur_lang == "te" else "te"
+                self.dashboard.set_voice_language_ui(new_lang)
+                self.audio.set_voice_language(new_lang)
+                self.tray.set_voice_language(new_lang)
+                self._schedule_debounced_save()
+            elif action == "reset_break_timer":
+                self.worker.reset_break_timer()
             elif action == "pause":
                 dur = float(payload) if isinstance(payload, (int, float)) else 900.0
                 self.worker.pause(duration_sec=dur)
@@ -199,7 +229,12 @@ class AxisGuardApp:
         snap = self.worker.get_snapshot()
         decision = snap.decision
 
-        self.tray.set_status(decision.state, decision.issue, writing_mode=decision.writing_mode)
+        self.tray.set_status(
+            decision.state,
+            decision.issue,
+            writing_mode=decision.writing_mode,
+            voice_language=self.config.alerts.voice_language,
+        )
 
         if snap.calibration.state == CalibrationState.COMPLETED and snap.calibration.baseline is not None:
             self.dashboard.config.baseline = snap.calibration.baseline
@@ -220,8 +255,15 @@ class AxisGuardApp:
             self.edge_glow.hide()
 
         if decision.trigger_notification:
-            self.audio.play_chime()
+            self.audio.play_alert(decision.issue)
             self.toast.notify("AxisGuard Posture Alert", decision.issue or "Please straighten your posture.")
+
+        if snap.break_reminder_due:
+            self.audio.play_alert("Study Break Reminder")
+            self.toast.notify(
+                "AxisGuard Study Break",
+                f"{self.config.alerts.break_interval_min} min active — stand up and stretch!",
+            )
 
         if visible:
             self.dashboard.set_status(
@@ -235,7 +277,7 @@ class AxisGuardApp:
                 decision.paused_remaining_sec,
             )
             self.dashboard.update_calibration_progress(snap.calibration, snap.drift_suggested)
-            self.dashboard.update_session_summary(snap.session)
+            self.dashboard.update_session_summary(snap.session, snap.break_remaining_sec)
 
             if snap.evaluation is not None:
                 self.dashboard.update_metric_cards(
@@ -319,8 +361,28 @@ def main(argv: list[str] | None = None) -> int:
     if sys.stderr is None:
         sys.stderr = open(os.devnull, "w", encoding="utf-8")
     args = parse_args(argv if argv is not None else sys.argv[1:])
-    app = AxisGuardApp(start_minimized=args.minimized)
-    return app.run()
+
+    guard = SingleInstanceGuard()
+    if not guard.acquire():
+        if os.name == "nt":
+            try:
+                import ctypes
+
+                ctypes.WinDLL("user32").MessageBoxW(
+                    0,
+                    "AxisGuard is already running in your Windows System Tray.",
+                    "AxisGuard",
+                    0x40,
+                )
+            except Exception:
+                pass
+        return 0
+
+    try:
+        app = AxisGuardApp(start_minimized=args.minimized)
+        return app.run()
+    finally:
+        guard.release()
 
 
 if __name__ == "__main__":

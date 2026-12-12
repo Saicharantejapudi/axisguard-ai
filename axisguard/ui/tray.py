@@ -65,6 +65,7 @@ class SystemTrayController:
         self._state = AlertState.PAUSED
         self._is_paused = False
         self._writing_mode = False
+        self._voice_language = "te"
         self._last_title = _STATE_TITLES[AlertState.PAUSED]
         self._icon: Optional[pystray.Icon] = None
         self._started = False
@@ -108,6 +109,18 @@ class SystemTrayController:
                 "Writing / Note-Taking Mode",
                 lambda icon, item: self._enqueue("toggle_writing_mode"),
                 checked=lambda item: self._writing_mode,
+            ),
+            pystray.MenuItem(
+                lambda item: (
+                    "Voice: Telugu (Switch to English)"
+                    if self._voice_language == "te"
+                    else "Voice: English (Switch to Telugu)"
+                ),
+                lambda icon, item: self._enqueue("toggle_voice_lang"),
+            ),
+            pystray.MenuItem(
+                "Reset Study Break Timer",
+                lambda icon, item: self._enqueue("reset_break_timer"),
             ),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(
@@ -154,12 +167,24 @@ class SystemTrayController:
 
     def set_writing_mode(self, enabled: bool) -> None:
         """Synchronize the tray menu check state immediately."""
-        self.set_status(self._state, writing_mode=bool(enabled))
+        self.set_status(self._state, writing_mode=bool(enabled), voice_language=self._voice_language)
 
-    def set_status(self, state: AlertState, issue: str = "", writing_mode: bool = False) -> None:
+    def set_voice_language(self, language: str) -> None:
+        """Synchronize tray voice language indicator immediately."""
+        lang = language if language in ("te", "en") else "te"
+        self.set_status(self._state, writing_mode=self._writing_mode, voice_language=lang)
+
+    def set_status(
+        self,
+        state: AlertState,
+        issue: str = "",
+        writing_mode: bool = False,
+        voice_language: Optional[str] = None,
+    ) -> None:
         """Update tray icon color, pause state, Writing Mode check, and hover tooltip."""
         paused_now = state == AlertState.PAUSED
         writing_now = bool(writing_mode)
+        lang_now = voice_language if voice_language in ("te", "en") else self._voice_language
         base_title = (
             f"AxisGuard — {issue}"
             if issue and state in (AlertState.GRACE_PERIOD, AlertState.ALERTING)
@@ -171,12 +196,17 @@ class SystemTrayController:
             else base_title
         )
         with self._lock:
-            menu_changed = (paused_now != self._is_paused) or (writing_now != self._writing_mode)
+            menu_changed = (
+                (paused_now != self._is_paused)
+                or (writing_now != self._writing_mode)
+                or (lang_now != self._voice_language)
+            )
             if state == self._state and title == self._last_title and not menu_changed:
                 return
             self._state = state
             self._is_paused = paused_now
             self._writing_mode = writing_now
+            self._voice_language = lang_now
             self._last_title = title
             if self._icon is not None and self._started:
                 try:

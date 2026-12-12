@@ -11,7 +11,7 @@ from PIL import Image
 
 from axisguard.alerts.engine import AlertDecision, AlertEngine, AlertState
 from axisguard.config import AppConfig, ConfigManager
-from axisguard.core.analytics import SessionSummary, SessionTracker
+from axisguard.core.analytics import BreakReminder, SessionSummary, SessionTracker
 from axisguard.core.calibration import (
     CalibrationManager,
     CalibrationProgress,
@@ -44,6 +44,8 @@ class WorkerSnapshot:
     preview_image: Optional[Image.Image]
     fps: float
     session: SessionSummary
+    break_reminder_due: bool = False
+    break_remaining_sec: float = 2700.0
 
 
 class PostureWorker:
@@ -76,6 +78,7 @@ class PostureWorker:
         self._alert_engine = alert_engine or AlertEngine()
         self._calibration = calibration_manager or CalibrationManager(config_manager=config_manager)
         self._session_tracker = session_tracker or SessionTracker()
+        self._break_reminder = BreakReminder()
         self._smoother = MetricSmoother(window_size=self._config.smoothing_window)
         self._shoulder_tracker = ShoulderStabilityTracker()
         self._drift_detector = SetupDriftDetector()
@@ -161,6 +164,11 @@ class PostureWorker:
             self._shoulder_tracker.reset()
             self._alert_engine.reset()
 
+    def reset_break_timer(self) -> None:
+        """Reset the continuous study break timer immediately."""
+        with self._state_lock:
+            self._break_reminder.reset()
+
     def pause(self, duration_sec: Optional[float] = None) -> None:
         """Pause monitoring and release webcam hardware immediately for privacy."""
         with self._state_lock:
@@ -204,8 +212,12 @@ class PostureWorker:
 
         frame_counter = 0
         fps_window_start = time.monotonic()
+        last_break_tick = fps_window_start
 
         while not self._stop_event.is_set():
+            now_tick = time.monotonic()
+            break_dt = max(0.0, now_tick - last_break_tick)
+            last_break_tick = now_tick
             with self._state_lock:
                 cfg = self._config
                 render_preview = self._render_preview and cfg.camera.preview_enabled
@@ -218,6 +230,12 @@ class PostureWorker:
                     self._camera.release()
                 decision = self._alert_engine.update(None, cfg.thresholds)
                 session = self._session_tracker.observe(decision)
+                self._break_reminder.observe(
+                    decision.state,
+                    break_dt,
+                    enabled=cfg.alerts.break_reminder_enabled,
+                    interval_min=cfg.alerts.break_interval_min,
+                )
                 self._publish_snapshot(
                     WorkerSnapshot(
                         decision=decision,
@@ -228,6 +246,10 @@ class PostureWorker:
                         preview_image=None,
                         fps=0.0,
                         session=session,
+                        break_reminder_due=False,
+                        break_remaining_sec=self._break_reminder.remaining_sec(
+                            cfg.alerts.break_interval_min
+                        ),
                     )
                 )
                 self._stop_event.wait(0.20)
@@ -340,6 +362,12 @@ class PostureWorker:
             drift_suggested = self._drift_detector.observe(landmarks, cfg.baseline)
             decision = self._alert_engine.update(evaluation, cfg.thresholds)
             session = self._session_tracker.observe(decision, evaluation)
+            break_due = self._break_reminder.observe(
+                decision.state,
+                break_dt,
+                enabled=cfg.alerts.break_reminder_enabled,
+                interval_min=cfg.alerts.break_interval_min,
+            )
 
             preview_pil: Optional[Image.Image] = None
             if render_preview:
@@ -368,5 +396,9 @@ class PostureWorker:
                     preview_image=preview_pil,
                     fps=self._fps_actual,
                     session=session,
+                    break_reminder_due=break_due,
+                    break_remaining_sec=self._break_reminder.remaining_sec(
+                        cfg.alerts.break_interval_min
+                    ),
                 )
             )

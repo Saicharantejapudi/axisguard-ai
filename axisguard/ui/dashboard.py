@@ -54,8 +54,10 @@ class AxisGuardDashboard(ctk.CTk):
         self._quit_cb: Optional[Callable[[], None]] = None
         self._clear_history_cb: Optional[Callable[[], None]] = None
         self._refresh_history_cb: Optional[Callable[[], None]] = None
+        self._export_csv_cb: Optional[Callable[[], str]] = None
         self._startup_toggle_cb: Optional[Callable[[bool], bool]] = None
         self._writing_mode_cb: Optional[Callable[[bool], None]] = None
+        self._test_voice_cb: Optional[Callable[[], None]] = None
         self._is_paused_ui = False
         self._is_hidden_to_tray = False
         self._quitting = False
@@ -245,13 +247,14 @@ class AxisGuardDashboard(ctk.CTk):
             corner_radius=12,
         )
         summary_strip.grid(row=3, column=0, sticky="ew", padx=6, pady=(0, 4))
-        for col in range(4):
+        for col in range(5):
             summary_strip.grid_columnconfigure(col, weight=1)
 
         self.sess_duration_lbl = self._create_compact_stat(summary_strip, 0, "Study Time", "00:00")
         self.sess_score_lbl = self._create_compact_stat(summary_strip, 1, "Good Posture", "100%")
         self.sess_alerts_lbl = self._create_compact_stat(summary_strip, 2, "Alerts", "0")
         self.sess_issue_lbl = self._create_compact_stat(summary_strip, 3, "Top Issue", "None")
+        self.sess_break_lbl = self._create_compact_stat(summary_strip, 4, "Next Break", "45m")
 
         # Session History Tab
         history_tab.grid_columnconfigure(0, weight=1)
@@ -270,13 +273,23 @@ class AxisGuardDashboard(ctk.CTk):
 
         ctk.CTkButton(
             hist_header,
+            text="Export CSV",
+            width=92,
+            height=28,
+            font=FONT_SMALL,
+            fg_color=PALETTE.bg_elevated,
+            command=self._handle_export_csv,
+        ).grid(row=0, column=1, padx=(0, 8))
+
+        ctk.CTkButton(
+            hist_header,
             text="Refresh",
             width=84,
             height=28,
             font=FONT_SMALL,
             fg_color=PALETTE.bg_elevated,
             command=self._handle_refresh_history,
-        ).grid(row=0, column=1, padx=(0, 8))
+        ).grid(row=0, column=2, padx=(0, 8))
 
         ctk.CTkButton(
             hist_header,
@@ -288,7 +301,7 @@ class AxisGuardDashboard(ctk.CTk):
             hover_color="#4B181E",
             text_color=PALETTE.alert,
             command=self._handle_clear_history,
-        ).grid(row=0, column=2)
+        ).grid(row=0, column=3)
 
         self.agg_summary_label = ctk.CTkLabel(
             history_tab,
@@ -662,7 +675,7 @@ class AxisGuardDashboard(ctk.CTk):
         self.glow_var = ctk.BooleanVar(value=self.config.alerts.edge_glow_enabled)
 
         toggles = [
-            ("Gentle Audio Chime", self.audio_var, "audio_enabled"),
+            ("Audio Alerts (Voice / Chime)", self.audio_var, "audio_enabled"),
             ("Windows Toast Notification", self.toast_var, "toast_enabled"),
             ("Floating Top Warning Pill", self.pill_var, "pill_enabled"),
             ("Screen-Edge Glow Indicator", self.glow_var, "edge_glow_enabled"),
@@ -679,19 +692,97 @@ class AxisGuardDashboard(ctk.CTk):
             )
             sw.grid(row=idx, column=0, sticky="w", padx=12, pady=4)
 
+        voice_row = ctk.CTkFrame(card, fg_color="transparent")
+        voice_row.grid(row=len(toggles) + 1, column=0, sticky="ew", padx=12, pady=(6, 4))
+        voice_row.grid_columnconfigure((0, 1), weight=1)
+
+        self._audio_mode_labels = {
+            "voice_and_chime": "Voice + Chime",
+            "voice_only": "Voice Only",
+            "chime_only": "Chime Only",
+        }
+        self._label_to_audio_mode = {v: k for k, v in self._audio_mode_labels.items()}
+        self.audio_mode_var = ctk.StringVar(
+            value=self._audio_mode_labels.get(self.config.alerts.audio_mode, "Voice + Chime")
+        )
+        self.audio_mode_combo = ctk.CTkComboBox(
+            voice_row,
+            values=list(self._audio_mode_labels.values()),
+            variable=self.audio_mode_var,
+            state="readonly",
+            height=28,
+            font=FONT_SMALL,
+            command=self._on_audio_mode_selected,
+        )
+        self.audio_mode_combo.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+
+        self._lang_labels = {"te": "Telugu (తెలుగు)", "en": "English"}
+        self._label_to_lang = {v: k for k, v in self._lang_labels.items()}
+        self.voice_lang_var = ctk.StringVar(
+            value=self._lang_labels.get(self.config.alerts.voice_language, "Telugu (తెలుగు)")
+        )
+        self.voice_lang_combo = ctk.CTkComboBox(
+            voice_row,
+            values=list(self._lang_labels.values()),
+            variable=self.voice_lang_var,
+            state="readonly",
+            height=28,
+            font=FONT_SMALL,
+            command=self._on_voice_lang_selected,
+        )
+        self.voice_lang_combo.grid(row=0, column=1, sticky="ew", padx=(6, 6))
+
+        self.test_voice_btn = ctk.CTkButton(
+            voice_row,
+            text="Test",
+            width=56,
+            height=28,
+            font=FONT_SMALL,
+            fg_color=PALETTE.bg_elevated,
+            hover_color=PALETTE.border_subtle,
+            command=self._handle_test_voice,
+        )
+        self.test_voice_btn.grid(row=0, column=2, sticky="e")
+
         vol_frame = ctk.CTkFrame(card, fg_color="transparent")
-        vol_frame.grid(row=len(toggles) + 1, column=0, sticky="ew", pady=(2, 10))
+        vol_frame.grid(row=len(toggles) + 2, column=0, sticky="ew", pady=(2, 4))
         vol_frame.grid_columnconfigure(0, weight=1)
         self.volume_slider, self.volume_val_label = self._add_slider_row(
             vol_frame,
             0,
-            "Chime Volume",
+            "Alert Volume",
             0.0,
             100.0,
             20,
             self.config.alerts.audio_volume * 100.0,
             lambda v: f"{v:.0f}%",
             lambda v: setattr(self.config.alerts, "audio_volume", round(v / 100.0, 2)),
+        )
+
+        self.break_var = ctk.BooleanVar(value=self.config.alerts.break_reminder_enabled)
+        ctk.CTkSwitch(
+            card,
+            text="Study Break & Stretch Reminder",
+            variable=self.break_var,
+            font=FONT_SMALL,
+            text_color=PALETTE.text_primary,
+            progress_color=PALETTE.accent_cyan,
+            command=lambda: self._on_alert_toggle("break_reminder_enabled", bool(self.break_var.get())),
+        ).grid(row=len(toggles) + 3, column=0, sticky="w", padx=12, pady=(4, 2))
+
+        break_frame = ctk.CTkFrame(card, fg_color="transparent")
+        break_frame.grid(row=len(toggles) + 4, column=0, sticky="ew", pady=(0, 10))
+        break_frame.grid_columnconfigure(0, weight=1)
+        self.break_slider, self.break_val_label = self._add_slider_row(
+            break_frame,
+            0,
+            "Break Interval",
+            15.0,
+            120.0,
+            21,
+            float(self.config.alerts.break_interval_min),
+            lambda v: f"{v:.0f}m",
+            lambda v: setattr(self.config.alerts, "break_interval_min", int(round(v))),
         )
 
     def _build_system_card(self, row: int) -> None:
@@ -736,6 +827,28 @@ class AxisGuardDashboard(ctk.CTk):
 
     def set_writing_mode_callback(self, callback: Callable[[bool], None]) -> None:
         self._writing_mode_cb = callback
+
+    def set_test_voice_callback(self, callback: Callable[[], None]) -> None:
+        self._test_voice_cb = callback
+
+    def _handle_test_voice(self) -> None:
+        if self._test_voice_cb is not None:
+            self._test_voice_cb()
+
+    def _on_audio_mode_selected(self, choice: str) -> None:
+        mode = self._label_to_audio_mode.get(choice, "voice_and_chime")
+        self.config.alerts.audio_mode = mode
+        self._emit_config_changed()
+
+    def _on_voice_lang_selected(self, choice: str) -> None:
+        lang = self._label_to_lang.get(choice, "te")
+        self.config.alerts.voice_language = lang
+        self._emit_config_changed()
+
+    def set_voice_language_ui(self, language: str) -> None:
+        lang = language if language in self._lang_labels else "te"
+        self.config.alerts.voice_language = lang
+        self.voice_lang_var.set(self._lang_labels[lang])
 
     def set_writing_mode_ui(self, enabled: bool) -> None:
         """Update Writing Mode switch and header badge cleanly."""
@@ -807,9 +920,11 @@ class AxisGuardDashboard(ctk.CTk):
         *,
         on_refresh: Optional[Callable[[], None]] = None,
         on_clear: Optional[Callable[[], None]] = None,
+        on_export_csv: Optional[Callable[[], str]] = None,
     ) -> None:
         self._refresh_history_cb = on_refresh
         self._clear_history_cb = on_clear
+        self._export_csv_cb = on_export_csv
 
     def _on_tab_changed(self) -> None:
         if self.left_tabs.get() == "Session History":
@@ -823,6 +938,12 @@ class AxisGuardDashboard(ctk.CTk):
         if self._clear_history_cb is not None:
             self._clear_history_cb()
 
+    def _handle_export_csv(self) -> None:
+        if self._export_csv_cb is not None:
+            msg = self._export_csv_cb()
+            if msg:
+                self.agg_summary_label.configure(text=msg, text_color=PALETTE.good)
+
     @property
     def is_live_tab_active(self) -> bool:
         try:
@@ -830,7 +951,11 @@ class AxisGuardDashboard(ctk.CTk):
         except Exception:
             return True
 
-    def update_session_summary(self, summary: SessionSummary) -> None:
+    def update_session_summary(
+        self,
+        summary: SessionSummary,
+        break_remaining_sec: Optional[float] = None,
+    ) -> None:
         """Update the live current-session analytics strip."""
         total_sec = int(summary.active_seconds)
         mins, secs = divmod(total_sec, 60)
@@ -843,6 +968,11 @@ class AxisGuardDashboard(ctk.CTk):
         self.sess_score_lbl.configure(text=f"{pct:.0f}%", text_color=score_color)
         self.sess_alerts_lbl.configure(text=str(summary.alert_count))
         self.sess_issue_lbl.configure(text=(summary.top_issue or "None")[:18])
+        if not self.config.alerts.break_reminder_enabled or break_remaining_sec is None:
+            self.sess_break_lbl.configure(text="Off")
+        else:
+            rem_min = max(1, int((break_remaining_sec + 59.0) // 60.0))
+            self.sess_break_lbl.configure(text=f"{rem_min}m")
 
     def update_history_panel(self, aggregate: AggregateStats, sessions: list[SessionRecord]) -> None:
         """Render aggregate posture statistics and recent sessions into the History tab."""
@@ -1039,6 +1169,11 @@ class AxisGuardDashboard(ctk.CTk):
         self.dampen_motion_var.set(t.shoulder_motion_dampening)
         self.set_writing_mode_ui(t.writing_mode)
         self.audio_var.set(a.audio_enabled)
+        self.audio_mode_var.set(self._audio_mode_labels.get(a.audio_mode, "Voice + Chime"))
+        self.set_voice_language_ui(a.voice_language)
+        self.break_var.set(a.break_reminder_enabled)
+        self.break_slider.set(float(a.break_interval_min))
+        self.break_val_label.configure(text=f"{a.break_interval_min}m")
         self.toast_var.set(a.toast_enabled)
         self.pill_var.set(a.pill_enabled)
         self.glow_var.set(a.edge_glow_enabled)
