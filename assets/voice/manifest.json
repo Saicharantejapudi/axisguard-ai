@@ -1,0 +1,76 @@
+{
+  "te": {
+    "head_left": {
+      "filename": "te/head_left.wav",
+      "sha256": "2abbda122356c3066dcb0a4fe8305e5223cacac7aa10f986a00c378a714baf8c",
+      "bytes": 187382
+    },
+    "head_right": {
+      "filename": "te/head_right.wav",
+      "sha256": "6ecb9350b28ce8b3661c9c98a7294e9285305cb8e471b4bf2598a0630abbcc7b",
+      "bytes": 182090
+    },
+    "leaning_forward": {
+      "filename": "te/leaning_forward.wav",
+      "sha256": "859e5d8c95a888b75d051f6a951674b0c7a5dc980eb0eb4fb60e60c00b0457c6",
+      "bytes": 156686
+    },
+    "straighten_neck": {
+      "filename": "te/straighten_neck.wav",
+      "sha256": "7272189ebd00920b227644871095c784a2a3fe77360937cedf6344c107377a38",
+      "bytes": 164096
+    },
+    "shoulder_imbalance": {
+      "filename": "te/shoulder_imbalance.wav",
+      "sha256": "4c9b510c875fb91131f497b7993f3697334a9509120f3e9ffe93556c387f208c",
+      "bytes": 108002
+    },
+    "break_reminder": {
+      "filename": "te/break_reminder.wav",
+      "sha256": "a2906331e74af53dd7db5d805d53ef9a947392a6c087b1fb1f4910f6e4774b00",
+      "bytes": 226542
+    },
+    "test_voice": {
+      "filename": "te/test_voice.wav",
+      "sha256": "ef751e878b8d4bd069c5ad081ada2e1bcbad1d8fea9c2c4e47995c309f264b11",
+      "bytes": 182090
+    }
+  },
+  "en": {
+    "head_left": {
+      "filename": "en/head_left.wav",
+      "sha256": "63b58e6bd8ec6a22e9c5fedf9be3b6517600f29c4f0e42874f6faf42391875c9",
+      "bytes": 140810
+    },
+    "head_right": {
+      "filename": "en/head_right.wav",
+      "sha256": "9b21583f3aa4d5ddcc30cd926963b39047fd699782435abc68d2f01f08a2e45f",
+      "bytes": 138696
+    },
+    "leaning_forward": {
+      "filename": "en/leaning_forward.wav",
+      "sha256": "40b6003fff084bb425a50a98533e1e951622fba27e3987401eb0bfb15f587675",
+      "bytes": 135518
+    },
+    "straighten_neck": {
+      "filename": "en/straighten_neck.wav",
+      "sha256": "834d45010f917ea777f363dccf466dbc271a46d885d8b8bb2c316035eca32175",
+      "bytes": 123878
+    },
+    "shoulder_imbalance": {
+      "filename": "en/shoulder_imbalance.wav",
+      "sha256": "651e01d7c207c7e4735295f9576bbaceb166606bf3c97548bd27f71cd75a9433",
+      "bytes": 133404
+    },
+    "break_reminder": {
+      "filename": "en/break_reminder.wav",
+      "sha256": "c0166870ab8bfc0cf121117afd852a1bcbdb365167f0a9caace427bdec4445ab",
+      "bytes": 153512
+    },
+    "test_voice": {
+      "filename": "en/test_voice.wav",
+      "sha256": "ce5b9d9a73e7b8a5d633cb8ece2a6258e6768dbabbc11c375105bc29274bffa3",
+      "bytes": 148220
+    }
+  }
+}
