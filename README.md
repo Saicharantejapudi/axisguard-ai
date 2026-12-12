@@ -1,4 +1,4 @@
-# AxisGuard (v1.0.1)
+# AxisGuard (v0.1.1)
 
 **Local-first, privacy-preserving real-time posture monitor for Windows.**
 
@@ -12,8 +12,10 @@ AxisGuard uses your laptop webcam and on-device **MediaPipe** face and pose land
 - **1-Click Personal Baseline Calibration:** Adapts to your seating height, laptop screen angle, and distance with a 3-second calibration countdown.
 - **Smart Anti-False-Positive Alerts:** Independent grace periods (4s for head/neck, 9s for shoulders), rolling shoulder stability hold checks, motion dampening for writing/mouse micro-movements, and cooldown logic prevent false alarms.
 - **Writing / Note-Taking Mode:** One-click toggle (`Ctrl+Shift+W` or tray menu) that suppresses uneven shoulder alerts while writing or resting an arm on the desk, while keeping head tilt & forward slouch protection active.
+- **Spoken Voice Alerts (Telugu & English, 100% Offline):** Announces exact posture corrections out loud in **Telugu (default)** or **English** (`Voice + Chime`, `Voice Only`, or `Chime Only`) from SHA-256-verified local WAV clips.
+- **Smart Study Break & Stretch Timer:** Tracks continuous active study streaks (`15m–120m`, default `45m`), speaks a gentle stretch break reminder, and resets automatically if you step away for 60+ seconds.
 - **Low-CPU Background & System Tray Mode:** Processes downscaled `640×480` frames at ~15–20 FPS and skips overlay rendering whenever the live preview or dashboard is hidden.
-- **Hardened Local Persistence:** Session metrics, alert counts, and preferences are stored locally under `%LOCALAPPDATA%\AxisGuard` with private user-only ACL permissions.
+- **Hardened Local Persistence & CSV Export:** Session metrics, alert counts, and preferences are stored under `%LOCALAPPDATA%\AxisGuard` with private user ACLs, formula-safe CSV export, and single-instance mutex protection.
 
 ---
 
@@ -63,6 +65,8 @@ Closing (`×`) or minimizing the dashboard sends AxisGuard smoothly to the Windo
 - **Open Dashboard** *(also triggered by double-clicking the tray icon)*
 - **Calibrate Good Posture**
 - **Writing / Note-Taking Mode** *(checkable toggle to suppress shoulder false positives while writing)*
+- **Voice: Telugu / English** *(switch spoken voice alert language directly from the tray)*
+- **Reset Study Break Timer**
 - **Pause 15 mins** / **Pause 30 mins**
 - **Resume Monitoring**
 - **Quit** *(cleanly shuts down worker, releases webcam, saves settings, and exits)*
@@ -85,7 +89,8 @@ Closing (`×`) or minimizing the dashboard sends AxisGuard smoothly to the Windo
 AxisGuard is designed for strict local privacy and defense-in-depth:
 
 - **Zero Frame Persistence & Hardware Release:** Camera frames live strictly in RAM (`640×480` in-memory buffers), are never written to disk, and the webcam handle is released immediately whenever monitoring is paused or exited.
-- **SHA-256 Verified Model Loading:** Official MediaPipe `.task` models are verified against pinned SHA-256 digests (`hmac.compare_digest`) over TLS and loaded directly via in-memory `model_asset_buffer` to prevent disk TOCTOU tampering.
+- **SHA-256 Verified Models & Voice Assets:** Official MediaPipe `.task` models and offline Telugu/English `.wav` voice clips are verified against pinned SHA-256 digests (`hmac.compare_digest`) before loading into memory.
+- **Single-Instance Guard & CSV Injection Defense:** Named Windows user mutex prevents webcam contention from duplicate launches; local CSV exports neutralize formula prefixes (`=`, `+`, `-`, `@`).
 - **Windows Private Directory ACLs:** `%LOCALAPPDATA%\AxisGuard` is restricted to the current Windows user SID (`icacls` inheritance removed).
 - **Injection-Resistant Persistence & Notifications:**
   - All SQLite queries are 100% parameterized with `PRAGMA secure_delete = ON` and symlink checks.

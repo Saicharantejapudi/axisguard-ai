@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.1.1 — 2026-12-12
+
+Spoken Telugu & English voice alerts, study break reminders, formula-safe CSV export, and single-instance protection.
+
+### Highlights
+- **Offline Spoken Voice Alerts (Telugu & English):** Added pre-synthesized, SHA-256-verified Telugu (`te`, default) and English (`en`) voice guidance (`Voice + Chime`, `Voice Only`, `Chime Only`) with a live **Test** button and tray language switch.
+- **Study Break & Stretch Reminder:** Added configurable `15m–120m` break timer (`BreakReminder`) that speaks/notifies when a continuous study streak reaches the interval and auto-resets after 60s away from desk.
+- **CSV Session Export & Single-Instance Mutex:** Added **Export CSV** in Session History with OWASP formula-injection escaping and a Windows per-user named mutex (`SingleInstanceGuard`) preventing duplicate launches from contending over the webcam.
+
 ## v1.0.1 — 2026-12-03
 
 Anti-false-positive update reducing shoulder alerts during handwriting, resting an arm on the desk, and mouse usage.
